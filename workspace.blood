@@ -1,0 +1,5 @@
+/// The catalogue tool and the Android app.
+Workspace {
+    members: ["tools", "app"]
+    toolchain: "0.0.26"
+}

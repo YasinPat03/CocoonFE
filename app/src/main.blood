@@ -1,0 +1,70 @@
+/// The Android library: BloodView's callbacks, each run on the app thread.
+namespace bloody.main
+
+extern service Java {
+    fn register(vm: u64) -> i32 = "blood_android_register_view"
+    fn bind(vm: u64) = "bloody_bind"
+    fn call(data: [u8]) = "bloody_call"
+}
+
+@export("JNI_OnLoad")
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Java } {
+    let _ = reserved
+    Java.bind(vm)
+    Java.register(vm)
+}
+
+pub enum Msg { Tap(u64) }
+
+struct Model { taps: u64 = 0 }
+
+impl ui.App<Msg> for Model {
+    fn draw(s: Model, mut v: ui.View<Msg>) {
+        let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(20, 24, 34, 1.0)) })
+        v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: page }) { mut v =>
+            v.text("t", "Taps ${s.taps}", ui.StyleId.none())
+            v.button("a", "One", .Tap(1))
+            v.button("b", "Ten", .Tap(10))
+        }
+    }
+    fn on(mut s: Model, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg { .Tap(n) => s.taps += n }
+    }
+}
+
+struct Live { surface: ui.android.Surface<Msg>, model: Model }
+
+@export("blood_android_open")
+pub fn open(state: [u8]) -> u64 {
+    let _ = state
+    match std.hot.try_box_new(Live { surface: ui.android.Surface.new<Msg>(4096, .Dark), model: Model {} }) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<Live>(handle) }
+
+@export("blood_android_event")
+pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, still: bool, text: [u8]) -> u32 {
+    let .Some(live) = std.hot.try_box_take<Live>(handle) else { return 0 }
+    let _ = still
+    let _ = text
+    let flags: u32 = 0
+    provide { ui.WindowHost, ui.AndroidViewHost } {
+        if kind == ui.engine.EV_TICK { live.surface.frame(live.model, handle) }
+        ui.android.route(mut live.surface.inner.window, mut live.model,
+            ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns })
+        flags = live.surface.view_requests(handle, 0, false)
+    }
+    let _ = std.hot.try_box_put(handle, move live)
+    flags
+}
+
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0
+}
