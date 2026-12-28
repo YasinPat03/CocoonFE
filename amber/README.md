@@ -1,6 +1,6 @@
 # Amber save rules
 
-`save_rules.yaml` tells Amber where each emulator keeps its saves. Run `python3 tools/check.py` before opening a pull request. A merged change reaches Cocoon in about a day.
+`save_rules.yaml` tells Amber where each emulator keeps its saves. Run `blood run cocoon.main -- check` before opening a pull request. A merged change reaches Cocoon in about a day.
 
 Every value is text. Put paths in quotes.
 

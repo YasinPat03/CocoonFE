@@ -66,6 +66,22 @@ priv fn need(n: cocoon.node.Node, key: str, where_: str) -> view cocoon.node.Nod
     v
 }
 
+/// Adds the pairs of `key`, which may be missing or empty but has to be a mapping.
+priv fn add_mapping(mut out: Vec<cocoon.node.Pair>, n: cocoon.node.Node, key: str) fails { Broken } {
+    let .Some(more) = n.get(key) else { return }
+    if !more.truthy() { return }
+    if !more.is_map() { fail Broken { why: "$key: expected a mapping" } }
+    cocoon.node.put_all(mut out, more)
+}
+
+/// Fails when `n` is a mapping or a list, where only a word makes sense.
+priv fn word(n: cocoon.node.Node, where_: str) -> str fails { Broken } {
+    match n {
+        .Map(_) | .List(_) => fail Broken { why: "$where_: expected text" }
+        _ => n.show()
+    }
+}
+
 priv fn files_regex(exts: Vec<str>) -> str {
     let out = r"^(.*)\.(?:"
     for i in 0..exts.len() {
@@ -117,6 +133,7 @@ priv fn flag_line(flag: str) -> str fails { Broken } {
 priv fn app_lines(item: cocoon.node.Node) -> Vec<str> fails { Broken } {
     let lines: Vec<str> = []
     if item.get("am") is .Some(am) {
+        if !(am is .Text(_)) { fail Broken { why: "am: expected text" } }
         for l in am.show().split("\n") {
             let t = l.trim()
             if !t.is_empty() { lines.push(t) }
@@ -125,7 +142,7 @@ priv fn app_lines(item: cocoon.node.Node) -> Vec<str> fails { Broken } {
     }
     lines.push("-n ${need(item, "app", "a player")?.show()}")
     let action: Option<str> = .None
-    if item.find("action") is .Some(a) { action = .Some(a.show()) }
+    if item.find("action") is .Some(a) { action = .Some(word(a, "action")?) }
     let data: Option<str> = .None
     if item.find("data") is .Some(d) { data = .Some(d.show()) }
     let game_extra: Option<str> = .None
@@ -140,7 +157,10 @@ priv fn app_lines(item: cocoon.node.Node) -> Vec<str> fails { Broken } {
         }
     }
     if action is .Some(a) && a != "none" && !a.is_empty() { lines.push("-a ${named(ACTIONS, a) ?? a.clone()}") }
-    for c in item.names_at("category") { lines.push("-c ${named(CATEGORIES, c) ?? c.clone()}") }
+    for n in item.items_at("category") {
+        let c = word(n, "category")?
+        lines.push("-c ${named(CATEGORIES, c) ?? c.clone()}")
+    }
     if data is .Some(d) { lines.push("-d $d") }
     if item.get("type") is .Some(t) { lines.push("-t ${t.show()}") }
     if game_extra is .Some(e) { lines.push(e.clone()) }
@@ -159,13 +179,14 @@ priv fn app_player(item: cocoon.node.Node, prefix: str) -> cocoon.node.Node fail
     let out: Vec<cocoon.node.Pair> = [pair("id", .Text(id)), pair("name", need(item, "name", "a player")?.to_owned())]
     if item.get("was") is .Some(was) && was.truthy() { out.push(pair("was", .List(was.items()))) }
     if item.get("regex") is .Some(regex) && regex.truthy() {
+        if !(regex is .Text(_)) { fail Broken { why: "regex: expected text" } }
         out.push(pair("acceptedFilenameRegex", regex.to_owned()))
     } else if item.has("files") {
         out.push(pair("acceptedFilenameRegex", .Text(files_regex(item.names_at("files")))))
     }
     out.push(pair("amStartArguments", .Text(std.text.join(app_lines(item)?, "\n"))))
     let extra: Vec<cocoon.node.Pair> = []
-    if item.get("extra") is .Some(more) { cocoon.node.put_all(mut extra, more) }
+    add_mapping(mut extra, item, "extra")?
     if item.get("resumes") is .Some(r) && r is .Bool(yes) && !yes {
         cocoon.node.put(mut extra, "cantResume", .Bool(true))
     }
@@ -269,6 +290,9 @@ priv fn retroarch_players(item: cocoon.node.Node, prefix: str, doc: cocoon.node.
 
 priv fn expand(id: str, doc: cocoon.node.Node, retroarch: cocoon.node.Node) -> cocoon.node.Node fails { Broken } {
     let prefix = if doc.get("idPrefix") is .Some(p) { p.show() } else { id.clone() }
+    if doc.get("retroarch") is .Some(own) && own.truthy() && !own.is_map() {
+        fail Broken { why: "$id: retroarch: expected a mapping" }
+    }
     let players: Vec<cocoon.node.Node> = []
     for item in doc.items_at("players") {
         if item.has("retroarch") {
@@ -280,12 +304,13 @@ priv fn expand(id: str, doc: cocoon.node.Node, retroarch: cocoon.node.Node) -> c
         }
     }
     let extra: Vec<cocoon.node.Pair> = []
-    if doc.get("extra") is .Some(more) { cocoon.node.put_all(mut extra, more) }
+    add_mapping(mut extra, doc, "extra") catch { Broken { why } => fail Broken { why: "$id: $why" } }
     if doc.get("folders") is .Some(f) { cocoon.node.put(mut extra, "folderAliases", f.to_owned()) }
     if doc.get("storefronts") is .Some(s) { cocoon.node.put(mut extra, "pcStorefronts", s.to_owned()) }
     let out: Vec<cocoon.node.Pair> = [pair("id", .Text(id.clone())), pair("name", need(doc, "name", id)?.to_owned())]
     if doc.get("description") is .Some(d) && d.truthy() { out.push(pair("description", d.to_owned())) }
     if doc.get("regex") is .Some(r) && r.truthy() {
+        if !(r is .Text(_)) { fail Broken { why: "$id: regex: expected text" } }
         out.push(pair("acceptedFilenameRegex", r.to_owned()))
     } else {
         out.push(pair("acceptedFilenameRegex", .Text(ignore_regex(doc.names_at("ignore")))))
@@ -300,4 +325,51 @@ priv fn expand(id: str, doc: cocoon.node.Node, retroarch: cocoon.node.Node) -> c
     if !(scrape is .Null) { out.push(pair("scrape", move scrape)) }
     out.push(pair("players", .List(players)))
     .Map(out)
+}
+
+priv fn doc_of(src: str) -> cocoon.node.Node {
+    cocoon.yaml11.read(std.bytes.of_str(src), "t", .Typed) catch { _ => .Null }
+}
+
+const CORES: str = """
+    builds:
+      ra: { name: RetroArch, app: com.retroarch }
+      ra64: { name: RetroArch 64, app: com.retroarch.aarch64 }
+    activity: Main
+    launches:
+      standard: { extras: { ROM: "{file.path}", LIBRETRO: "/data/{app}/{core}.so" }, flags: [clear-task] }
+    cores:
+      snes9x: [sfc, smc]
+      bsnes: { name: BSNES, files: [sfc], builds: [ra64] }
+    """
+
+priv fn built(src: str) -> str {
+    let one = Platform { id: "snes", doc: doc_of(src) }
+    let all = build(Files { retroarch: doc_of(CORES), docs: [move one] }) catch { Broken { why } => return "refused: $why" }
+    let out = std.bytes.Bytes.new()
+    cocoon.node.push_json(mut out, all)
+    std.text.from_utf8_lossy(out)
+}
+
+test "expands a core once for each build that has it" {
+    let got = built("name: SNES\nplayers:\n  - retroarch: [snes9x, bsnes]\n")
+    assert got.contains("\"id\":\"snes.ra.snes9x\"")
+    assert got.contains("\"id\":\"snes.ra64.snes9x\"")
+    assert got.contains("\"id\":\"snes.ra64.bsnes\"")
+    assert !got.contains("snes.ra.bsnes")
+    assert got.contains("-e LIBRETRO /data/com.retroarch.aarch64/bsnes.so")
+}
+
+test "writes am arguments for an app" {
+    let got = built("name: S\nplayers:\n  - { name: A, app: a.b/c.D, game: uri, extras: { x: { bool: yes } }, flags: [clear-top] }\n")
+    assert got.contains("-n a.b/c.D\\n-a android.intent.action.VIEW\\n-d {file.uri}\\n--ez x true\\n--activity-clear-top")
+}
+
+test "refuses fields of the wrong kind" {
+    for bad in ["extra: uri", "regex: [1, no]", "retroarch: x"] {
+        assert built("name: S\n$bad\nplayers: []\n").starts_with("refused: snes: ")
+    }
+    for bad in ["category: { nope: 1 }", "action: [a]", "extra: uri", "regex: 3", "am: 3", "flags: [nope]"] {
+        assert built("name: S\nplayers:\n  - name: A\n    app: a/b\n    $bad\n").starts_with("refused: snes: ")
+    }
 }

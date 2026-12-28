@@ -156,7 +156,7 @@ pub fn typed(s: str) -> cocoon.node.Node fails { Error } {
     }
     if b[0] == ':' && b.len() > 1 { fail Error { why: "$s is a symbol. Put it in quotes" } }
     let negative = b[0] == '-'
-    if sixties(bare) is .Some(n) { return if n is .Int(i) && negative { .Int("-$i") } else { move n } }
+    if sixties(bare, negative) is .Some(n) { return n }
     if is_float(bare) {
         if bare == "." { return .Text(s.clone()) }
         let clean = s.replace(",", "").replace("_", "").replace("+.", "+0.").replace("-.", "-0.")
@@ -244,8 +244,8 @@ priv fn is_time(b: [u8]) -> bool {
     at == b.len() || digits(b, mut at, 2, 2) && at == b.len()
 }
 
-/// 1:30 and 1:30:15 count in sixties, and the first part is always hours.
-priv fn sixties(bare: str) -> Option<cocoon.node.Node> {
+/// 1:30 and 1:30:15 count in sixties. The first part is always hours, and the only part a minus applies to.
+priv fn sixties(bare: str, negative: bool) -> Option<cocoon.node.Node> {
     let b: [u8] = bare
     let parts = bare.split(":")
     if b.is_empty() || !digit(b[0]) || parts.len() < 2 || parts.len() > 3 { return .None }
@@ -264,14 +264,21 @@ priv fn sixties(bare: str) -> Option<cocoon.node.Node> {
         }
         if pb.len() == 2 && pb[0] > '5' { return .None }
     }
-    let sum: u64 = 0
-    let scale: u64 = 3600
+    let sum: i64 = 0
+    let scale: i64 = 3600
     for i in 0..parts.len() {
         let p = if i + 1 == parts.len() { last.clone() } else { parts[i].replace("_", "") }
-        sum += (std.num.parse_u64(p) ?? 0) * scale
+        let n = std.num.parse_i64(p) ?? 0
+        sum += (if i == 0 && negative { -n } else { n }) * scale
         scale = scale / 60
     }
-    if fraction { .None } else { .Some(.Int("$sum")) }
+    if !fraction { return .Some(.Int("$sum")) }
+    let tail = std.text.show(end[(end.find(".") ?? 0) + 1..]).replace("_", "")
+    for c in std.bytes.of_str(tail) {
+        if !digit(c) { return .None }
+    }
+    let part = std.num.parse_f64("0.${tail}0") ?? 0.0
+    .Some(.Float(sum.to_f64() + part * (if parts.len() == 2 { 60.0 } else { 1.0 })))
 }
 
 /// 1.5, .5, 1. and 1.5e+3, with _ and , between digits. An exponent needs its sign.
@@ -324,4 +331,32 @@ priv fn whole(bare: str) -> Option<str> fails { Error } {
     }
     if !any { fail Error { why: "$bare isn't a number" } }
     .Some("$n")
+}
+
+priv fn seen(src: str, move types: Types) -> str {
+    let n = read(std.bytes.of_str(src), "f", types) catch { Error { why } => return "refused: $why" }
+    let out = std.bytes.Bytes.new()
+    cocoon.node.push_json(mut out, n)
+    std.text.from_utf8_lossy(out)
+}
+
+test "types plain values as YAML 1.1 does" {
+    let cases = [
+        ("no", "false"), ("On", "true"), ("y", "\"y\""), ("~", "null"), ("012", "10"), ("0x1F", "31"), ("0b101", "5"),
+        ("08", "\"08\""), ("1_000", "1000"), ("1,000", "1000"), ("1.5", "1.5"), ("1e3", "\"1e3\""), ("1.0e+3", "1000.0"),
+        ("1:30", "5400"), ("-1:30", "-1800"), ("1:20.5", "4830.0"), ("1:60", "\"1:60\""), ("'1'", "\"1\""),
+        ("100000000000000000000", "100000000000000000000"),
+    ]
+    for c in cases { assert seen("k: ${c.0}\n", .Typed) == "{\"k\":${c.1}}" }
+}
+
+test "keeps every value as text when asked" {
+    assert seen("{ a: no, b: 3, c: 0x1F, d: }", .Text) == "{\"a\":\"no\",\"b\":\"3\",\"c\":\"0x1F\",\"d\":null}"
+}
+
+test "refuses repeated keys, aliases, dates and symbols" {
+    assert seen("a: { b: 1, b: 2 }", .Typed) == "refused: f > a: b is set twice"
+    assert seen("a: &x 1\nb: *x\n", .Typed) == "refused: f > b: anchors and aliases aren't supported"
+    assert seen("a: 2024-01-02", .Typed).starts_with("refused: ")
+    assert seen("a: :sym", .Typed).starts_with("refused: ")
 }

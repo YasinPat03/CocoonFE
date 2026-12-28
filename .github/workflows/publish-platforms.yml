@@ -22,10 +22,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
+      - name: Install Blood
+        run: |
+          curl -fsSL -o install.sh "https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.sh"
+          sh install.sh && rm install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Build the tool
+        run: blood build cocoon.main -o "$RUNNER_TEMP/cocoon"
 
       - name: Get the published catalogue
         run: |
@@ -43,15 +47,15 @@ jobs:
         run: |
           previous=()
           if [ -f published/android.json ]; then previous=(--previous published/android.json); fi
-          python3 tools/check.py "${previous[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/cocoon" check "${previous[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build
-        run: python3 tools/build.py --out dist --previous published
+        run: "$RUNNER_TEMP/cocoon" build --out dist --previous published
 
       - name: Publish
         run: |
-          version=$(python3 -c "import json; print(json.load(open('dist/manifest.json'))['version'])")
-          revision=$(python3 -c "import json; print(json.load(open('dist/manifest.json'))['amber']['save_rules'][0]['revision'])")
+          version=$(jq .version dist/manifest.json)
+          revision=$(jq '.amber.save_rules[0].revision' dist/manifest.json)
           message=""
           if ! cmp -s dist/android.json published/android.json; then
             message="Platforms $version"
