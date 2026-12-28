@@ -1,0 +1,7 @@
+Package {
+    name: "cocoon"
+    entry: "cocoon.main"
+    toolchain: "0.0.26"
+    deps: [Dep { name: "yaml", source: .Blood, caps: [] }]
+    caps: [.Fs, .Env, .Stdio]
+}

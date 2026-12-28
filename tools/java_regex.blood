@@ -1,0 +1,845 @@
+/// Says whether java.util.regex takes a pattern, and why not. Cocoon reads file patterns with it.
+///
+/// This follows OpenJDK's Pattern step by step, because which patterns it refuses depends on the order
+/// it looks at things. It checks patterns and never runs them.
+namespace cocoon.java_regex
+
+/// Why Java refuses a pattern, in Java's words.
+pub struct Refused { pub why: str }
+
+/// What one step of a pattern can match: just enough to tell how far back a look-behind reaches.
+enum Step {
+    Empty
+    Char
+    Chars(u64)
+    LineEnding
+    Unmeasured
+    Back
+    CharRun
+    Maybe { body: Vec<Step> }
+    Repeat { body: Vec<Step>, min: i64, max: i64 }
+    Branch { ways: Vec<Vec<Step>> }
+    Loop
+}
+
+@derive(Copy)
+struct Reach { max: i64 = 0, known: bool = true, fixed: bool = true }
+
+@derive(Copy, Eq)
+enum Greed { Greedy, Lazy, Possessive }
+
+@derive(Copy)
+struct Flags { i: bool = true, m: bool = false, s: bool = false, d: bool = false, u: bool = false, c: bool = false, x: bool = false, w: bool = false }
+
+struct Parser {
+    /// The pattern's characters, then two zeros.
+    t: Vec<u32>
+    len: u64
+    at: u64 = 0
+    flags: Flags = Flags {}
+    groups: u64 = 1
+    names: Vec<str> = []
+    /// What the last escape that isn't a plain character matches.
+    found: Step = .Empty
+}
+
+const MANY: i64 = 2147483647
+
+/// Fails with Java's reason when Java wouldn't compile `pattern` with CASE_INSENSITIVE.
+pub fn check(pattern: str) fails { Refused } {
+    let t: Vec<u32> = []
+    for c in pattern.chars() {
+        let n: u32 = c
+        t.push(n)
+    }
+    unquote(mut t)
+    let len = t.len()
+    t.push(0)
+    t.push(0)
+    let p = Parser { t: move t, len }
+    let _ = p.either()?
+    if p.at != p.len {
+        if p.peek()? == ')' { fail Refused { why: "Unmatched closing ')'" } }
+        if p.at == p.len + 1 && p.t[p.len - 1] == '\\' { fail Refused { why: "Unescaped trailing backslash" } }
+        fail Refused { why: "Unexpected internal error" }
+    }
+}
+
+/// Writes out \Q..\E as escapes.
+priv fn unquote(mut t: Vec<u32>) {
+    let n = t.len()
+    let i: u64 = 0
+    while i + 1 < n && !(t[i] == '\\' && t[i + 1] == 'Q') { i += if t[i] != '\\' { 1 } else { 2 } }
+    if i + 1 >= n { return }
+    let out: Vec<u32> = []
+    for k in 0..i { out.push(t[k]) }
+    i += 2
+    let quoted = true
+    let first = true
+    while i < n {
+        let c = t[i]
+        let after: u32 = if i + 1 < n { t[i + 1] } else { 0 }
+        i += 1
+        if c >= 128 || letter(c) {
+            out.push(c)
+        } else if digit(c) {
+            if first {
+                out.push('\\')
+                out.push('x')
+                out.push('3')
+            }
+            out.push(c)
+        } else if c != '\\' {
+            if quoted { out.push('\\') }
+            out.push(c)
+        } else if quoted {
+            if after == 'E' {
+                i += 1
+                quoted = false
+            } else {
+                out.push('\\')
+                out.push('\\')
+            }
+        } else if after == 'Q' {
+            i += 1
+            quoted = true
+            first = true
+            continue
+        } else {
+            out.push(c)
+            if i < n {
+                out.push(after)
+                i += 1
+            }
+        }
+        first = false
+    }
+    t = move out
+}
+
+priv fn digit(c: u32) -> bool { c >= '0' && c <= '9' }
+priv fn letter(c: u32) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+priv fn blank(c: u32) -> bool { c == ' ' || c >= 9 && c <= 13 }
+
+priv fn hex(c: u32) -> Option<u32> {
+    if digit(c) {
+        .Some(c - '0')
+    } else if c >= 'a' && c <= 'f' {
+        .Some(c - 'a' + 10)
+    } else if c >= 'A' && c <= 'F' {
+        .Some(c - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+priv fn refuse(why: str) -> () fails { Refused } { fail Refused { why: why.clone() } }
+
+priv fn Parser.char_at(p: Parser, i: u64) -> u32 fails { Refused } {
+    if i >= p.t.len() { fail Refused { why: "The pattern ends too soon" } }
+    p.t[i]
+}
+
+priv fn Parser.line_end(p: Parser, c: u32) -> bool {
+    c == '\n' || !p.flags.d && (c == '\r' || c == 0x2028 || c == 0x2029 || c == 0x85)
+}
+
+/// Moves to the next character that counts, past spaces and comments under (?x).
+priv fn Parser.settle(mut p: Parser, first: u32) -> u32 fails { Refused } {
+    let c = first
+    if !p.flags.x { return c }
+    while blank(c) || c == '#' {
+        while blank(c) {
+            p.at += 1
+            c = p.char_at(p.at)?
+        }
+        if c == '#' {
+            p.at += 1
+            c = p.char_at(p.at)?
+            while c != 0 && !p.line_end(c) {
+                p.at += 1
+                c = p.char_at(p.at)?
+            }
+            if c == 0 && p.at > p.len {
+                p.at = p.len
+                c = p.char_at(p.at)?
+            }
+        }
+    }
+    c
+}
+
+priv fn Parser.peek(mut p: Parser) -> u32 fails { Refused } {
+    let c = p.char_at(p.at)?
+    p.settle(c)?
+}
+
+priv fn Parser.next(mut p: Parser) -> u32 fails { Refused } {
+    p.at += 1
+    let c = p.char_at(p.at)?
+    p.settle(c)?
+}
+
+priv fn Parser.next_raw(mut p: Parser) -> u32 fails { Refused } {
+    p.at += 1
+    p.char_at(p.at)?
+}
+
+priv fn Parser.read(mut p: Parser) -> u32 fails { Refused } {
+    let c = p.char_at(p.at)?
+    p.at += 1
+    if !p.flags.x { return c }
+    while blank(c) || c == '#' {
+        while blank(c) {
+            c = p.char_at(p.at)?
+            p.at += 1
+        }
+        if c == '#' {
+            c = p.char_at(p.at)?
+            p.at += 1
+            while c != 0 && !p.line_end(c) {
+                c = p.char_at(p.at)?
+                p.at += 1
+            }
+            if c == 0 && p.at > p.len {
+                p.at = p.len
+                c = p.char_at(p.at)?
+                p.at += 1
+            }
+        }
+    }
+    c
+}
+
+priv fn Parser.skip(mut p: Parser) -> u32 fails { Refused } {
+    let c = p.char_at(p.at + 1)?
+    p.at += 2
+    c
+}
+
+/// a|b|c
+priv fn Parser.either(mut p: Parser) -> Vec<Step> fails { Refused } {
+    let ways: Vec<Vec<Step>> = []
+    loop {
+        ways.push(p.sequence()?)
+        if p.peek()? != '|' { break }
+        let _ = p.next()?
+    }
+    if ways.len() == 1 { return ways.pop() ?? [] }
+    [.Branch { ways: move ways }]
+}
+
+priv fn Parser.sequence(mut p: Parser) -> Vec<Step> fails { Refused } {
+    let steps: Vec<Step> = []
+    loop {
+        let c = p.peek()?
+        let step: Step = .Empty
+        if c == '(' {
+            for s in move p.group()? { steps.push(move s) }
+            continue
+        } else if c == '[' {
+            p.class(true)?
+            step = p.char_step()
+        } else if c == '\\' {
+            let e = p.next_raw()?
+            if e == 'p' || e == 'P' {
+                p.property()?
+                step = p.char_step()
+            } else {
+                p.at -= 1
+                step = p.atom()?
+            }
+        } else if c == '^' || c == '$' {
+            let _ = p.next()?
+        } else if c == '.' {
+            let _ = p.next()?
+            step = .Char
+        } else if c == '|' || c == ')' {
+            break
+        } else if c == '?' || c == '*' || c == '+' {
+            let _ = p.next()?
+            fail Refused { why: "Dangling meta character '${std.text.from_scalar(c)}'" }
+        } else if c == 0 && p.at >= p.len {
+            break
+        } else {
+            step = p.atom()?
+        }
+        steps.push(p.repeat([move step])?)
+    }
+    steps
+}
+
+/// A class or property on its own. Under (?c) Java doesn't measure one.
+priv fn Parser.char_step(p: Parser) -> Step { if p.flags.c { .Unmeasured } else { .Char } }
+
+/// A run of plain characters, or one escape.
+priv fn Parser.atom(mut p: Parser) -> Step fails { Refused } {
+    let n: u64 = 0
+    let before: u64 = 0
+    let c = p.peek()?
+    loop {
+        if c == '*' || c == '+' || c == '?' || c == '{' {
+            // The repeat belongs to the last character alone.
+            if n > 1 {
+                p.at = before
+                n -= 1
+            }
+            break
+        }
+        if c == '$' || c == '.' || c == '^' || c == '(' || c == '[' || c == '|' || c == ')' { break }
+        if c == '\\' {
+            let e = p.next_raw()?
+            if e == 'p' || e == 'P' {
+                if n > 0 {
+                    p.at -= 1
+                    break
+                }
+                p.property()?
+                return p.char_step()
+            }
+            p.at -= 1
+            before = p.at
+            if p.escape(false, n == 0, false)? is .Some(_) {
+                n += 1
+                c = p.peek()?
+                continue
+            }
+            if n == 0 { return std.mem.replace(mut p.found, .Empty) }
+            p.at = before
+            break
+        }
+        if c == 0 && p.at >= p.len { break }
+        before = p.at
+        n += 1
+        c = p.next()?
+    }
+    if n == 1 { .Char } else { .Chars(n) }
+}
+
+/// Reads an escape. A plain character comes back; anything else is left in `found`.
+priv fn Parser.escape(mut p: Parser, in_class: bool, create: bool, in_range: bool) -> Option<u32> fails { Refused } {
+    let c = p.skip()?
+    let step: Option<Step> = .None
+    if c == '0' { return .Some(p.octal()?) }
+    if c >= '1' && c <= '9' && !in_class {
+        if create {
+            let n = (c - '0').to_u64()
+            loop {
+                let d = p.peek()?
+                if !digit(d) { break }
+                let more = n * 10 + (d - '0').to_u64()
+                if p.groups - 1 < more { break }
+                n = more
+                let _ = p.read()?
+            }
+        }
+        step = .Some(.Back)
+    } else if (c == 'A' || c == 'B' || c == 'G' || c == 'Z' || c == 'z') && !in_class {
+        step = .Some(.Empty)
+    } else if c == 'D' || c == 'd' || c == 'H' || c == 'h' || c == 'S' || c == 's' || c == 'V' || c == 'W' || c == 'w' {
+        step = .Some(.Char)
+    } else if c == 'v' {
+        if in_range { return .Some(11) }
+        step = .Some(.Char)
+    } else if c == 'R' && !in_class {
+        step = .Some(.LineEnding)
+    } else if c == 'X' && !in_class {
+        step = .Some(.Unmeasured)
+    } else if c == 'b' && !in_class {
+        step = .Some(.Empty)
+        if create && p.peek()? == '{' {
+            if p.skip()? == 'g' {
+                if p.read()? != '}' { refuse("Illegal/unsupported escape sequence")? }
+            } else {
+                p.at -= 2
+            }
+        }
+    } else if c == 'k' && !in_class {
+        if p.read()? != '<' { refuse("\\k is not followed by '<' for named capturing group")? }
+        let first = p.read()?
+        let name = p.group_name(first)?
+        if !p.names.contains(name) { fail Refused { why: "named capturing group <$name> does not exist" } }
+        step = .Some(.Back)
+    } else if c == 'N' {
+        if p.read()? != '{' { refuse("Illegal character name escape sequence")? }
+        let name = ""
+        loop {
+            let d = p.read()?
+            if d == '}' { break }
+            if p.at >= p.len { refuse("Unclosed character name escape sequence")? }
+            name.push(std.text.from_scalar(d))
+        }
+        // Java has every Unicode name here. A file pattern has no use for one, so none are taken.
+        fail Refused { why: "Unknown character name [$name]" }
+    } else if c == 'a' {
+        return .Some(7)
+    } else if c == 'c' {
+        if p.at >= p.len { refuse("Illegal control escape sequence")? }
+        return .Some(p.read()? ^ 64)
+    } else if c == 'e' {
+        return .Some(27)
+    } else if c == 'f' {
+        return .Some(12)
+    } else if c == 'n' {
+        return .Some(10)
+    } else if c == 'r' {
+        return .Some(13)
+    } else if c == 't' {
+        return .Some(9)
+    } else if c == 'u' {
+        return .Some(p.unicode()?)
+    } else if c == 'x' {
+        return .Some(p.hexadecimal()?)
+    } else if !letter(c) && !digit(c) {
+        return .Some(c)
+    }
+    let .Some(s) = move step else { fail Refused { why: "Illegal/unsupported escape sequence" } }
+    if create { p.found = move s }
+    .None
+}
+
+priv fn Parser.octal(mut p: Parser) -> u32 fails { Refused } {
+    let n = p.read()?
+    if n < '0' || n > '7' { refuse("Illegal octal escape sequence")? }
+    let m = p.read()?
+    if m < '0' || m > '7' {
+        p.at -= 1
+        return n - '0'
+    }
+    let o = p.read()?
+    if o >= '0' && o <= '7' && n <= '3' { return (n - '0') * 64 + (m - '0') * 8 + (o - '0') }
+    p.at -= 1
+    (n - '0') * 8 + (m - '0')
+}
+
+priv fn Parser.hexadecimal(mut p: Parser) -> u32 fails { Refused } {
+    let n = p.read()?
+    if hex(n) is .Some(a) {
+        if hex(p.read()?) is .Some(b) { return a * 16 + b }
+    } else if n == '{' && hex(p.peek()?) is .Some(_) {
+        let sum: u32 = 0
+        loop {
+            n = p.read()?
+            let .Some(d) = hex(n) else { break }
+            sum = sum * 16 + d
+            if sum > 0x10FFFF { refuse("Hexadecimal codepoint is too big")? }
+        }
+        if n != '}' { refuse("Unclosed hexadecimal escape sequence")? }
+        return sum
+    }
+    fail Refused { why: "Illegal hexadecimal escape sequence" }
+}
+
+priv fn Parser.four(mut p: Parser) -> u32 fails { Refused } {
+    let sum: u32 = 0
+    for _ in 0..4u64 {
+        let .Some(d) = hex(p.read()?) else { fail Refused { why: "Illegal Unicode escape sequence" } }
+        sum = sum * 16 + d
+    }
+    sum
+}
+
+priv fn Parser.unicode(mut p: Parser) -> u32 fails { Refused } {
+    let high = p.four()?
+    if high >= 0xD800 && high < 0xDC00 {
+        let back = p.at
+        if p.read()? == '\\' && p.read()? == 'u' {
+            let low = p.four()?
+            if low >= 0xDC00 && low < 0xE000 { return 0x10000 + (high - 0xD800) * 1024 + (low - 0xDC00) }
+        }
+        p.at = back
+    }
+    high
+}
+
+priv fn Parser.group_name(mut p: Parser, first: u32) -> str fails { Refused } {
+    if !letter(first) { refuse("capturing group name does not start with a Latin letter")? }
+    let name = ""
+    let c = first
+    while letter(c) || digit(c) {
+        name.push(std.text.from_scalar(c))
+        c = p.read()?
+    }
+    if c != '>' { refuse("named capturing group is missing trailing '>'")? }
+    name
+}
+
+/// [..], from its bracket. `close` is whether to move past the closing one.
+priv fn Parser.class(mut p: Parser, close: bool) fails { Refused } {
+    // Java builds the class from what came before (`any`), the last part (`last`) and a table of low
+    // characters (`low`). Only whether each is there decides an error.
+    let any = false
+    let last = false
+    let low = false
+    let c = p.next()?
+    if c == '^' && p.char_at(p.at - 1)? == '[' { c = p.next()? }
+    loop {
+        if c == '[' {
+            p.class(true)?
+            last = true
+            any = true
+            c = p.peek()?
+            continue
+        }
+        if c == '&' {
+            c = p.next()?
+            if c == '&' {
+                c = p.next()?
+                let right = false
+                while c != ']' && c != '&' {
+                    if c == '[' {
+                        p.class(true)?
+                    } else {
+                        p.at -= 1
+                        p.class(false)?
+                    }
+                    right = true
+                    c = p.peek()?
+                }
+                if low {
+                    if !any { last = true }
+                    any = true
+                    low = false
+                }
+                if right { last = true }
+                if !any {
+                    if !right { refuse("Bad class syntax")? }
+                    any = true
+                } else if !last {
+                    refuse("Bad intersection syntax")?
+                }
+                continue
+            }
+            p.at -= 1
+        } else if c == 0 {
+            if p.at >= p.len { refuse("Unclosed character class")? }
+        } else if c == ']' && (any || low) {
+            if close { let _ = p.next()? }
+            return
+        }
+        last = p.range()?
+        if last { any = true } else { low = true }
+        c = p.peek()?
+    }
+}
+
+/// One item of a class. False when Java keeps it in its table of low characters.
+priv fn Parser.range(mut p: Parser) -> bool fails { Refused } {
+    let c = p.peek()?
+    if c == '\\' {
+        let e = p.next_raw()?
+        if e == 'p' || e == 'P' {
+            p.property()?
+            return true
+        }
+        let in_range = p.char_at(p.at + 1)? == '-'
+        p.at -= 1
+        let .Some(plain) = p.escape(true, true, in_range)? else { return true }
+        c = plain
+    } else {
+        let _ = p.next()?
+    }
+    if p.peek()? == '-' {
+        let end = p.char_at(p.at + 1)?
+        if end != '[' && end != ']' {
+            let _ = p.next()?
+            let to = p.peek()?
+            if to == '\\' {
+                let .Some(plain) = p.escape(true, false, true)? else {
+                    fail Refused { why: "Illegal character range" }
+                }
+                to = plain
+            } else {
+                let _ = p.next()?
+            }
+            if to < c { refuse("Illegal character range")? }
+            return true
+        }
+    }
+    let folds = c == 0xFF || c == 0xB5 || c == 'I' || c == 'i' || c == 'S' || c == 's' || c == 'K' || c == 'k'
+        || c == 0xC5 || c == 0xE5
+    c >= 256 || p.flags.i && p.flags.u && folds
+}
+
+const PROPERTIES: str =
+    "|Cn|Lu|Ll|Lt|Lm|Lo|Mn|Me|Mc|Nd|Nl|No|Zs|Zl|Zp|Cc|Cf|Co|Cs|Pd|Ps|Pe|Pc|Po|Sm|Sc|Sk|So|Pi|Pf|L|M|N|Z|C|P|S|LC|LD|L1|all|ASCII|Alnum|Alpha|Blank|Cntrl|Digit|Graph|Lower|Print|Punct|Space|Upper|XDigit|javaLowerCase|javaUpperCase|javaAlphabetic|javaIdeographic|javaTitleCase|javaDigit|javaDefined|javaLetter|javaLetterOrDigit|javaJavaIdentifierStart|javaJavaIdentifierPart|javaUnicodeIdentifierStart|javaUnicodeIdentifierPart|javaIdentifierIgnorable|javaSpaceChar|javaWhitespace|javaISOControl|javaMirrored|"
+const POSIX: str = "|ALPHA|LOWER|UPPER|SPACE|PUNCT|XDIGIT|ALNUM|CNTRL|DIGIT|BLANK|GRAPH|PRINT|"
+const BINARY: str =
+    "|ALPHABETIC|ASSIGNED|CONTROL|EMOJI|EMOJI_PRESENTATION|EMOJI_MODIFIER|EMOJI_MODIFIER_BASE|EMOJI_COMPONENT|EXTENDED_PICTOGRAPHIC|HEXDIGIT|HEX_DIGIT|IDEOGRAPHIC|JOINCONTROL|JOIN_CONTROL|LETTER|LOWERCASE|NONCHARACTERCODEPOINT|NONCHARACTER_CODE_POINT|TITLECASE|PUNCTUATION|UPPERCASE|WHITESPACE|WHITE_SPACE|WORD|"
+
+priv fn listed(names: str, name: str) -> bool { !name.contains("|") && names.contains("|$name|") }
+
+priv fn listed_in(rows: [str], name: str) -> bool {
+    for row in rows {
+        if listed(row, name) { return true }
+    }
+    false
+}
+
+/// \p{..}, from its p.
+priv fn Parser.property(mut p: Parser) fails { Refused } {
+    let one = p.next()? != '{'
+    if one { p.at -= 1 }
+    let _ = p.next()?
+    let name = ""
+    if one {
+        name.push(std.text.from_scalar(p.char_at(p.at)?))
+        let _ = p.read()?
+    } else {
+        let from_ = p.at
+        p.t[p.len] = '}'
+        while p.read()? != '}' {}
+        p.t[p.len] = 0
+        if p.at > p.len { refuse("Unclosed character family")? }
+        if from_ + 1 >= p.at { refuse("Empty character family")? }
+        for i in from_..p.at - 1 { name.push(std.text.from_scalar(p.t[i])) }
+    }
+    let at = name.find("=") ?? std.u64.MAX
+    if at != std.u64.MAX {
+        let key = std.text.lower(std.text.show(name[..at]))
+        let value = std.text.show(name[at + 1..])
+        let known = if key == "sc" || key == "script" {
+            listed_in(cocoon.java_names.SCRIPTS, std.text.upper(value))
+        } else if key == "blk" || key == "block" {
+            listed_in(cocoon.java_names.BLOCKS, std.text.upper(value))
+        } else {
+            (key == "gc" || key == "general_category") && listed(PROPERTIES, value)
+        }
+        if !known { fail Refused { why: "Unknown Unicode property {name=<$key>, value=<$value>}" } }
+        return
+    }
+    let known = if name.starts_with("In") {
+        listed_in(cocoon.java_names.BLOCKS, std.text.upper(std.text.show(name[2..])))
+    } else if name.starts_with("Is") {
+        let short = std.text.show(name[2..])
+        let upper = std.text.upper(short)
+        listed(BINARY, upper) || listed(POSIX, upper) || listed(PROPERTIES, short)
+            || listed_in(cocoon.java_names.SCRIPTS, upper)
+    } else {
+        p.flags.w && listed(POSIX, std.text.upper(name)) || listed(PROPERTIES, name)
+    }
+    if !known { fail Refused { why: "Unknown character property name {$name}" } }
+}
+
+priv fn Parser.group(mut p: Parser) -> Vec<Step> fails { Refused } {
+    let saved = p.flags
+    let c = p.next()?
+    let body: Vec<Step> = []
+    // A look-around or (?>..) is one step. Anything else is its steps in a row.
+    let whole = false
+    if c == '?' {
+        c = p.skip()?
+        if c == ':' {
+            body = p.either()?
+        } else if c == '=' || c == '!' {
+            let _ = p.either()?
+            whole = true
+            body = [.Empty]
+        } else if c == '>' {
+            body = p.either()?
+            whole = true
+        } else if c == '<' {
+            c = p.read()?
+            if c != '=' && c != '!' {
+                let name = p.group_name(c)?
+                if p.names.contains(name) { fail Refused { why: "Named capturing group <$name> is already defined" } }
+                p.groups += 1
+                p.names.push(name)
+                body = p.either()?
+            } else {
+                let behind = p.either()?
+                let reach = Reach {}
+                measure(behind, 0, mut reach)
+                if !reach.known { refuse("Look-behind group does not have an obvious maximum length")? }
+                whole = true
+                body = [.Empty]
+            }
+        } else if c == '$' || c == '@' {
+            refuse("Unknown group type")?
+        } else {
+            p.at -= 1
+            p.inline_flags()?
+            c = p.read()?
+            if c == ')' { return [] }
+            if c != ':' { refuse("Unknown inline modifier")? }
+            body = p.either()?
+        }
+    } else {
+        p.groups += 1
+        body = p.either()?
+    }
+    if p.read()? != ')' { refuse("Unclosed group")? }
+    p.flags = saved
+    let next = p.peek()?
+    if next != '?' && next != '*' && next != '+' && next != '{' { return body }
+    if whole { return [p.repeat(move body)?] }
+    let reach = Reach {}
+    measure(body, 0, mut reach)
+    let (min, max, greed) = p.count()?
+    if greed is .Possessive {
+        return if next == '?' || min == 0 && max == 1 { [.Maybe { body: move body }] } else {
+            [.Repeat { body: move body, min, max }]
+        }
+    }
+    if next == '?' || min == 0 && max == 1 { return [.Branch { ways: [move body, []] }] }
+    if reach.fixed { [.Repeat { body: move body, min, max }] } else { [.Loop] }
+}
+
+priv fn Parser.inline_flags(mut p: Parser) fails { Refused } {
+    let on = true
+    let c = p.peek()?
+    loop {
+        if c == 'i' {
+            p.flags.i = on
+        } else if c == 'm' {
+            p.flags.m = on
+        } else if c == 's' {
+            p.flags.s = on
+        } else if c == 'd' {
+            p.flags.d = on
+        } else if c == 'u' {
+            p.flags.u = on
+        } else if c == 'c' {
+            p.flags.c = on
+        } else if c == 'x' {
+            p.flags.x = on
+        } else if c == 'U' {
+            p.flags.w = on
+            p.flags.u = on
+        } else if c == '-' && on {
+            on = false
+        } else {
+            return
+        }
+        c = p.next()?
+    }
+}
+
+/// The repeat after `body`, or `body` when there is none.
+priv fn Parser.repeat(mut p: Parser, move body: Vec<Step>) -> Step fails { Refused } {
+    let c = p.peek()?
+    if c != '?' && c != '*' && c != '+' && c != '{' { return body.pop() ?? .Empty }
+    let (min, max, greed) = p.count()?
+    if c == '?' || min == 0 && max == 1 { return .Maybe { body: move body } }
+    let single = body.len() == 1 && body[0] is .Char
+    if max == MANY && greed is .Greedy && single { return .CharRun }
+    .Repeat { body: move body, min, max }
+}
+
+/// Reads ?, *, + or {..}, and the ? or + after it.
+priv fn Parser.count(mut p: Parser) -> (i64, i64, Greed) fails { Refused } {
+    let c = p.peek()?
+    let min: i64 = 0
+    let max: i64 = MANY
+    if c == '?' {
+        max = 1
+    } else if c == '+' {
+        min = 1
+    } else if c == '{' {
+        c = p.skip()?
+        if !digit(c) { refuse("Illegal repetition")? }
+        while digit(c) {
+            min = min * 10 + (c - '0').to_i64()
+            if min > MANY { refuse("Illegal repetition range")? }
+            c = p.read()?
+        }
+        max = min
+        if c == ',' {
+            c = p.read()?
+            if c == '}' {
+                max = MANY
+            } else {
+                max = 0
+                while digit(c) {
+                    max = max * 10 + (c - '0').to_i64()
+                    if max > MANY { refuse("Illegal repetition range")? }
+                    c = p.read()?
+                }
+            }
+        }
+        if c != '}' { refuse("Unclosed counted closure")? }
+        if max < min { refuse("Illegal repetition range")? }
+        p.at -= 1
+    }
+    c = p.next()?
+    if c != '?' && c != '+' { return (min, max, .Greedy) }
+    let _ = p.next()?
+    (min, max, if c == '?' { .Lazy } else { .Possessive })
+}
+
+/// Wraps like a Java int.
+priv fn int(n: i64) -> i64 { n.to_i32().to_i64() }
+
+/// Adds the steps from `from_` on to `r`, with Java's arithmetic.
+priv fn measure(steps: Vec<Step>, from_: u64, mut r: Reach) {
+    for i in from_..steps.len() {
+        match steps[i] {
+            .Empty => {}
+            .Char => r.max = int(r.max + 1)
+            .Chars(n) => r.max = int(r.max + n.to_i64())
+            .LineEnding => r.max = int(r.max + 2)
+            .Unmeasured => r.fixed = false
+            .Back => r.known = false
+            .CharRun => {
+                if r.known { r.max = int(r.max + MANY) }
+                r.fixed = false
+            }
+            .Maybe { body } => {
+                measure(body, 0, mut r)
+                r.fixed = false
+            }
+            .Repeat { body, min, max } => {
+                let one = Reach {}
+                measure(body, 0, mut one)
+                let total = int(int(one.max * max) + r.max)
+                let known = r.known && one.known
+                r = Reach {
+                    max: if known { total } else { one.max }
+                    known: known && total >= r.max
+                    fixed: one.fixed && min == max && r.fixed
+                }
+            }
+            .Branch { ways } => {
+                let longest: i64 = -1
+                let known = r.known
+                for w in ways {
+                    let one = Reach {}
+                    measure(w, 0, mut one)
+                    longest = std.num.max(longest, one.max)
+                    known = known && one.known
+                }
+                let rest = Reach {}
+                measure(steps, i + 1, mut rest)
+                r = Reach { max: int(rest.max + int(r.max + longest)), known: rest.known && known, fixed: false }
+                return
+            }
+            .Loop => {
+                r.known = false
+                r.fixed = false
+                return
+            }
+        }
+    }
+}
+
+test "takes the patterns Cocoon uses" {
+    check(r"^(.*)\.(?:zip|7z)$")?
+    check(r"^(?!(?:\._|\.).*).*(?<!bin|chd)$")?
+}
+
+priv fn why(pattern: str) -> str {
+    check(pattern) catch { Refused { why } => return why }
+    "fine"
+}
+
+test "refuses in Java's words" {
+    assert why("a(b") == "Unclosed group"
+    assert why("a)") == "Unmatched closing ')'"
+    assert why("*a") == "Dangling meta character '*'"
+    assert why("[a") == "Unclosed character class"
+    assert why("a{2,1}") == "Illegal repetition range"
+    assert why(r"\p{Nope}") == "Unknown character property name {Nope}"
+    assert why("(?<=(a|bc)+)d") == "Look-behind group does not have an obvious maximum length"
+    assert why("(?<=(a|bc){2})d") == "Look-behind group does not have an obvious maximum length"
+    assert why("(?<=ab|c)d") == "fine"
+}

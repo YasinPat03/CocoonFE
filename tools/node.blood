@@ -1,0 +1,314 @@
+/// The values a platform file, a rules file or the published catalogue holds.
+namespace cocoon.node
+
+/// One value. Mappings keep the order they were written in.
+pub enum Node {
+    Null
+    Bool(bool)
+    /// A whole number of any size, in plain decimal.
+    Int(str)
+    Float(f64)
+    Text(str)
+    List(Vec<Node>)
+    Map(Vec<Pair>)
+}
+
+pub struct Pair { pub key: str, pub value: Node }
+
+/// The value under `key`, or none when `n` isn't a mapping or doesn't have it.
+pub fn Node.get(n: Node, key: str) -> Option<view Node> {
+    match n {
+        .Map(pairs) => {
+            for i in 0..pairs.len() {
+                if pairs[i].key == key { return .Some(pairs[i].value) }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// `get`, with a key set to nothing counting as missing.
+pub fn Node.find(n: Node, key: str) -> Option<view Node> {
+    let .Some(v) = n.get(key) else { return .None }
+    if v is .Null { .None } else { .Some(v) }
+}
+
+pub fn Node.has(n: Node, key: str) -> bool { n.get(key) is .Some(_) }
+
+pub fn Node.is_map(n: Node) -> bool { n is .Map(_) }
+
+pub fn Node.is_text(n: Node, want: str) -> bool {
+    match n { .Text(s) => s == want, _ => false }
+}
+
+/// False for nothing, no, zero and anything empty.
+pub fn Node.truthy(n: Node) -> bool {
+    match n {
+        .Null => false
+        .Bool(b) => b
+        .Int(s) => s != "0"
+        .Float(f) => f != 0.0
+        .Text(s) => !s.is_empty()
+        .List(xs) => !xs.is_empty()
+        .Map(ps) => !ps.is_empty()
+    }
+}
+
+/// Sets `key`, in place when it is already there.
+pub fn put(mut pairs: Vec<Pair>, key: str, move value: Node) {
+    for i in 0..pairs.len() {
+        if pairs[i].key == key {
+            pairs[i].value = move value
+            return
+        }
+    }
+    pairs.push(Pair { key: key.clone(), value: move value })
+}
+
+/// Sets every pair of `more`, when it is a mapping.
+pub fn put_all(mut pairs: Vec<Pair>, more: Node) {
+    if more is .Map(ps) {
+        for p in ps { put(mut pairs, p.key, p.value.clone()) }
+    }
+}
+
+/// The items of a list, one value as a list of itself, and nothing as no items.
+pub fn Node.items(n: Node) -> Vec<Node> {
+    match n {
+        .Null => []
+        .List(xs) => xs.clone()
+        _ => [n.clone()]
+    }
+}
+
+/// `items` of the value under `key`.
+pub fn Node.items_at(n: Node, key: str) -> Vec<Node> {
+    match n.get(key) { .Some(v) => v.items(), .None => [] }
+}
+
+/// The names under `key`, whether it holds one or a list of them.
+pub fn Node.names_at(n: Node, key: str) -> Vec<str> { [v.show() for v in n.items_at(key)] }
+
+/// The value as it reads inside a line of text. Yes is "True" and nothing is "None": the published
+/// catalogue has always spelled them that way.
+pub fn Node.show(n: Node) -> str {
+    match n {
+        .Text(s) => s.clone()
+        _ => {
+            let out = std.bytes.Bytes.new()
+            push_repr(mut out, n)
+            out.to_str() ?? ""
+        }
+    }
+}
+
+priv fn push_repr(mut out: std.bytes.Bytes, n: Node) {
+    match n {
+        .Null => out.push_str("None")
+        .Bool(b) => out.push_str(if b { "True" } else { "False" })
+        .Int(s) => out.push_str(s)
+        .Float(f) => out.push_str(float_text(f))
+        .Text(s) => push_quoted(mut out, s)
+        .List(xs) => {
+            out.push_byte('[')
+            for i in 0..xs.len() {
+                if i > 0 { out.push_str(", ") }
+                push_repr(mut out, xs[i])
+            }
+            out.push_byte(']')
+        }
+        .Map(ps) => {
+            out.push_byte('{')
+            for i in 0..ps.len() {
+                if i > 0 { out.push_str(", ") }
+                push_quoted(mut out, ps[i].key)
+                out.push_str(": ")
+                push_repr(mut out, ps[i].value)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+priv fn push_quoted(mut out: std.bytes.Bytes, s: str) {
+    let quote: u8 = if s.contains("'") && !s.contains("\"") { '"' } else { '\'' }
+    out.push_byte(quote)
+    let bytes: [u8] = s
+    for c in bytes {
+        if c == quote || c == '\\' {
+            out.push_byte('\\')
+            out.push_byte(c)
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(quote)
+}
+
+/// The shortest text that reads back as `f`, always with a point or an exponent: 1.0, 0.0001, 1e+16.
+pub fn float_text(f: f64) -> str {
+    let shown = "$f"
+    let src: [u8] = shown
+    let digits = std.bytes.Bytes.new()
+    let negative = false
+    let point: i64 = -1
+    let exponent: i64 = 0
+    for i in 0..src.len() {
+        let c = src[i]
+        if c == '-' {
+            negative = true
+        } else if c == '.' {
+            point = digits.len().to_i64()
+        } else if c == 'e' || c == 'E' {
+            let tail = std.text.show(shown[i + 1..])
+            let unsigned = tail.replace("+", "")
+            exponent = std.num.parse_i64(unsigned) ?? 0
+            break
+        } else {
+            digits.push_byte(c)
+        }
+    }
+    if point < 0 { point = digits.len().to_i64() }
+    // The number is 0.DIGITS times ten to the `scale`.
+    let scale = point + exponent
+    let from: u64 = 0
+    while from + 1 < digits.len() && digits.view_of()[from] == '0' {
+        from += 1
+        scale -= 1
+    }
+    let to = digits.len()
+    while to > from + 1 && digits.view_of()[to - 1] == '0' { to -= 1 }
+    let all = digits.to_str() ?? "0"
+    let d = all[from..to]
+    let n = d.len().to_i64()
+    let out: str = if negative { "-" } else { "" }
+    if d == "0" {
+        out.push("0.0")
+    } else if scale > 16 || scale < -3 {
+        out.push(d[..1])
+        if n > 1 {
+            out.push(".")
+            out.push(d[1..])
+        }
+        let e = scale - 1
+        out.push(if e < 0 { "e-" } else { "e+" })
+        let size = if e < 0 { 0 - e } else { e }
+        if size < 10 { out.push("0") }
+        out.push_i64(size)
+    } else if scale <= 0 {
+        out.push("0.")
+        for _ in 0..(0 - scale).to_u64() { out.push("0") }
+        out.push(d)
+    } else if scale >= n {
+        out.push(d)
+        for _ in 0..(scale - n).to_u64() { out.push("0") }
+        out.push(".0")
+    } else {
+        out.push(d[..scale.to_u64()])
+        out.push(".")
+        out.push(d[scale.to_u64()..])
+    }
+    out
+}
+
+/// Whether two values are the same. The order of a mapping's keys doesn't count.
+pub fn same(a: Node, b: Node) -> bool {
+    match a {
+        .Null => b is .Null
+        .Bool(x) => match b { .Bool(y) => x == y, _ => false }
+        .Int(x) => match b { .Int(y) => x == y, _ => false }
+        .Float(x) => match b { .Float(y) => x == y, _ => false }
+        .Text(x) => match b { .Text(y) => x == y, _ => false }
+        .List(xs) => match b {
+            .List(ys) => {
+                if xs.len() != ys.len() { return false }
+                for i in 0..xs.len() {
+                    if !same(xs[i], ys[i]) { return false }
+                }
+                true
+            }
+            _ => false
+        }
+        .Map(xs) => match b {
+            .Map(ys) => {
+                if xs.len() != ys.len() { return false }
+                for p in xs {
+                    let .Some(other) = b.get(p.key) else { return false }
+                    if !same(p.value, other) { return false }
+                }
+                true
+            }
+            _ => false
+        }
+    }
+}
+
+/// Appends `n` as JSON with no spaces.
+pub fn push_json(mut out: std.bytes.Bytes, n: Node) {
+    match n {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Int(s) => out.push_str(s)
+        .Float(f) => out.push_str(float_text(f))
+        .Text(s) => std.json.push_str(mut out, s)
+        .List(xs) => {
+            out.push_byte('[')
+            for i in 0..xs.len() {
+                if i > 0 { out.push_byte(',') }
+                push_json(mut out, xs[i])
+            }
+            out.push_byte(']')
+        }
+        .Map(ps) => {
+            out.push_byte('{')
+            for i in 0..ps.len() {
+                if i > 0 { out.push_byte(',') }
+                std.json.push_str(mut out, ps[i].key)
+                out.push_byte(':')
+                push_json(mut out, ps[i].value)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+/// Reads JSON.
+pub fn from_json(bytes: [u8]) -> Node fails { std.json.Bad } {
+    let doc = std.json.Doc.parse_bytes(bytes)?
+    from_doc(doc.root())
+}
+
+priv fn from_doc(n: std.json.DocNode) -> Node {
+    match n.kind() {
+        .Null => .Null
+        .Bool => .Bool(n.as_bool() ?? false)
+        .Number => {
+            let raw = std.text.from_utf8_lossy(n.raw_bytes())
+            if raw.contains(".") || raw.contains("e") || raw.contains("E") {
+                .Float(n.as_f64() ?? 0.0)
+            } else {
+                .Int(raw)
+            }
+        }
+        .Str => .Text(n.as_str() ?? "")
+        .Array => {
+            let xs: Vec<Node> = []
+            let it = n.elems()
+            while it.next(n) is .Some(x) { xs.push(from_doc(x)) }
+            .List(xs)
+        }
+        .Object => {
+            let ps: Vec<Pair> = []
+            let it = n.fields()
+            while it.next(n) is .Some(f) { put(mut ps, f.key_str(), from_doc(f.value)) }
+            .Map(ps)
+        }
+    }
+}

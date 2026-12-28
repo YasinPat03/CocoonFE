@@ -1,0 +1,219 @@
+/// Finds mistakes in the platform files.
+namespace cocoon.problems
+
+const PLATFORM_KEYS: [str; 14] = ["name", "description", "was", "idPrefix", "ignore", "regex", "folders", "cocoon",
+    "scrape", "storefronts", "extra", "retroarch", "players", "retired"]
+const COCOON_KEYS: [str; 2] = ["icon", "folder"]
+const SCRAPE_KEYS: [str; 10] = ["screenscraper", "igdb", "launchbox", "arcade", "retroachievements",
+    "retroachievementsName", "libretro", "thegamesdb", "arcadeitalia", "order"]
+const PLAYER_KEYS: [str; 16] = ["name", "id", "was", "app", "action", "category", "game", "data", "type", "files",
+    "regex", "extras", "flags", "resumes", "extra", "am"]
+const CORE_KEYS: [str; 8] = ["name", "id", "builds", "files", "launch", "activity", "extras", "flags"]
+const GROUP_KEYS: [str; 9] = ["name", "id", "builds", "files", "launch", "activity", "extras", "flags", "retroarch"]
+const RETROARCH_KEYS: [str; 4] = ["builds", "activity", "launches", "cores"]
+
+pub fn has(names: [str], name: str) -> bool {
+    for n in names {
+        if n == name { return true }
+    }
+    false
+}
+
+priv fn unknown(mut found: Vec<str>, where_: str, value: cocoon.node.Node, allowed: [str]) {
+    match value {
+        .Map(ps) => {
+            for p in ps {
+                if !has(allowed, p.key) { found.push("$where_: unknown field ${p.key}") }
+            }
+        }
+        _ => found.push("$where_: expected a mapping")
+    }
+}
+
+/// Reports `items` unless each is a name.
+priv fn names(mut found: Vec<str>, where_: str, items: Vec<cocoon.node.Node>) {
+    for v in items {
+        if !(v is .Text(_)) || !v.truthy() {
+            found.push("$where_: expected a list of names")
+            return
+        }
+    }
+}
+
+priv fn list_of_names(mut found: Vec<str>, where_: str, value: cocoon.node.Node) {
+    if value is .List(xs) { names(mut found, where_, xs) } else { found.push("$where_: expected a list of names") }
+}
+
+priv fn extras(mut found: Vec<str>, where_: str, value: cocoon.node.Node) {
+    let .Map(ps) = value else {
+        found.push("$where_: expected a mapping")
+        return
+    }
+    for p in ps {
+        match p.value {
+            .Map(typed) => {
+                if typed.len() != 1 || cocoon.platforms.named(cocoon.platforms.TYPED_EXTRAS, typed[0].key) is .None {
+                    found.push("$where_ > ${p.key}: a typed extra is one of bool, int, long, uri, list, ints")
+                }
+            }
+            .Float(_) | .List(_) => found.push("$where_ > ${p.key}: expected text")
+            _ => {}
+        }
+    }
+}
+
+priv fn flags(mut found: Vec<str>, where_: str, item: cocoon.node.Node) {
+    for flag in item.names_at("flags") {
+        if cocoon.platforms.named(cocoon.platforms.FLAGS, flag) is .None { found.push("$where_: unknown flag $flag") }
+    }
+}
+
+priv fn core(mut found: Vec<str>, where_: str, s: cocoon.node.Node, retroarch: cocoon.node.Node) {
+    unknown(mut found, where_, s, GROUP_KEYS)
+    for build in s.names_at("builds") {
+        if !under(retroarch, "builds", build) { found.push("$where_: unknown build $build") }
+    }
+    if s.get("launch") is .Some(launch) && !under(retroarch, "launches", launch.show()) {
+        found.push("$where_: unknown launch ${launch.show()}")
+    }
+    if s.get("files") is .Some(files) { list_of_names(mut found, "$where_ > files", files) }
+    if s.get("extras") is .Some(e) { extras(mut found, "$where_ > extras", e) }
+    flags(mut found, where_, s)
+}
+
+priv fn under(n: cocoon.node.Node, key: str, name: str) -> bool { n.get(key) is .Some(v) && v.has(name) }
+
+/// #86A7FD
+priv fn colour(s: str) -> bool {
+    if s.len() != 7 || s.byte(0) != '#' { return false }
+    for i in 1..7u64 {
+        let c = s.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') { return false }
+    }
+    true
+}
+
+priv fn file_name(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' && i > 0) { return false }
+    }
+    !s.is_empty()
+}
+
+/// package/activity
+priv fn component(s: str) -> bool {
+    let parts = s.split("/")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return false }
+    for i in 0..2u64 {
+        for c in std.bytes.of_str(parts[i]) {
+            if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.'
+                || c == '$' && i == 1) { return false }
+        }
+    }
+    true
+}
+
+priv fn game_ok(game: cocoon.node.Node) -> bool {
+    match game {
+        .Null => true
+        .Text(s) => s == "uri" || s == "path"
+        .Map(ps) => {
+            for p in ps {
+                if p.key != "extra" && p.key != "as" { return false }
+            }
+            game.get("extra") is .Some(key) && key is .Text(_)
+        }
+        _ => false
+    }
+}
+
+priv fn named_ok(item: cocoon.node.Node) -> bool {
+    item.get("name") is .Some(name) && name is .Text(s) && !s.is_empty()
+}
+
+priv fn player(mut found: Vec<str>, where_: str, item: cocoon.node.Node, retroarch: cocoon.node.Node) {
+    if !item.is_map() {
+        found.push("$where_: expected a mapping")
+        return
+    }
+    if item.has("retroarch") {
+        core(mut found, where_, item, retroarch)
+        for c in cocoon.platforms.core_entries(item) {
+            if !under(retroarch, "cores", c.key) { found.push("$where_: ${c.key} isn't in retroarch.yaml") }
+            if c.value.truthy() { core(mut found, "$where_ > ${c.key}", c.value, retroarch) }
+        }
+        return
+    }
+    unknown(mut found, where_, item, PLAYER_KEYS)
+    if !named_ok(item) { found.push("$where_: needs a name") }
+    if item.has("app") == item.has("am") { found.push("$where_: needs either app or am") }
+    if item.has("am") && !item.has("id") { found.push("$where_: a player written with am needs an id") }
+    if item.get("app") is .Some(app) && !component(app.show()) { found.push("$where_: app is package/activity") }
+    if item.get("game") is .Some(game) && !game_ok(game) {
+        found.push("$where_: game is uri, path or { extra: KEY }")
+    }
+    if item.get("files") is .Some(files) { list_of_names(mut found, "$where_ > files", files) }
+    if item.get("extras") is .Some(e) { extras(mut found, "$where_ > extras", e) }
+    flags(mut found, where_, item)
+    if item.get("resumes") is .Some(r) && !cocoon.node.same(r, .Bool(false)) {
+        found.push("$where_: resumes only takes no")
+    }
+}
+
+/// Everything wrong with the platform files. `cocoon` is what tools/cocoon.json says Cocoon has.
+pub fn find(files: cocoon.platforms.Files, cocoon_has: cocoon.node.Node) -> Vec<str> {
+    let found: Vec<str> = []
+    let ra = files.retroarch
+    unknown(mut found, "retroarch", ra, RETROARCH_KEYS)
+    if ra.get("cores") is .Some(cores) && cores is .Map(ps) {
+        for p in ps {
+            let where_ = "retroarch > cores > ${p.key}"
+            if p.value.is_map() {
+                unknown(mut found, where_, p.value, CORE_KEYS)
+                if !p.value.has("files") { found.push("$where_: needs files") }
+            } else {
+                list_of_names(mut found, where_, p.value)
+            }
+        }
+    }
+    let icons = cocoon_has.names_at("icons")
+    let colours = cocoon_has.names_at("folders")
+    for file in files.docs {
+        let id = file.id
+        let doc = file.doc
+        if !file_name(id) { found.push("$id: file names are lower-case letters, digits and dashes") }
+        unknown(mut found, id, doc, PLATFORM_KEYS)
+        if !doc.is_map() { continue }
+        if !named_ok(doc) { found.push("$id: needs a name") }
+        if doc.get("cocoon") is .Some(look) && look.truthy() {
+            unknown(mut found, "$id > cocoon", look, COCOON_KEYS)
+            if look.get("icon") is .Some(icon) && !icons.contains(icon.show()) {
+                found.push("$id: Cocoon has no icon called ${icon.show()}")
+            }
+            if look.find("folder") is .Some(folder) {
+                if folder is .List(cs) {
+                    if cs.len() != 2 || !colour(cs[0].show()) || !colour(cs[1].show()) {
+                        found.push("$id: a folder gradient is two colours like \"#86A7FD\"")
+                    }
+                } else if !colours.contains(folder.show()) {
+                    found.push("$id: Cocoon has no folder colour called ${folder.show()}")
+                }
+            }
+        }
+        if doc.get("scrape") is .Some(scrape) { unknown(mut found, "$id > scrape", scrape, SCRAPE_KEYS) }
+        for key in ["was", "ignore", "folders", "retired"] { names(mut found, "$id > $key", doc.items_at(key)) }
+        if doc.get("retroarch") is .Some(own) && own is .Map(ps) {
+            for p in ps {
+                if !under(ra, "cores", p.key) { found.push("$id > retroarch: ${p.key} isn't in retroarch.yaml") }
+                core(mut found, "$id > retroarch > ${p.key}", p.value, ra)
+            }
+        }
+        if doc.get("players") is .Some(players) && players is .List(items) {
+            for i in 0..items.len() { player(mut found, "$id > players > ${i + 1}", items[i], ra) }
+        } else {
+            found.push("$id: needs a list of players")
+        }
+    }
+    found
+}

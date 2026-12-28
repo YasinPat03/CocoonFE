@@ -1,0 +1,303 @@
+/// Turns the files in android/ into the catalogue Cocoon downloads.
+namespace cocoon.platforms
+
+/// What stops a file from becoming part of the catalogue.
+pub struct Broken { pub why: str }
+
+pub struct Platform { pub id: str, pub doc: cocoon.node.Node }
+
+/// Every platform file, in file name order, and retroarch.yaml.
+pub struct Files { pub retroarch: cocoon.node.Node, pub docs: Vec<Platform> }
+
+const ANY_FILE: str = r"^(?!(?:\._|\.).*).*$"
+
+/// How each typed extra is passed to am.
+pub const TYPED_EXTRAS: [(str, str); 6] =
+    [("bool", "--ez"), ("int", "--ei"), ("long", "--el"), ("uri", "--eu"), ("list", "--esa"), ("ints", "--eia")]
+pub const FLAGS: [(str, str); 2] =
+    [("clear-task", "--activity-clear-task"), ("clear-top", "--activity-clear-top")]
+const ACTIONS: [(str, str); 2] = [("view", "android.intent.action.VIEW"), ("main", "android.intent.action.MAIN")]
+const CATEGORIES: [(str, str); 2] =
+    [("default", "android.intent.category.DEFAULT"), ("launcher", "android.intent.category.LAUNCHER")]
+
+pub fn named(table: [(str, str)], name: str) -> Option<str> {
+    for row in table {
+        if row.0 == name { return .Some(row.1.clone()) }
+    }
+    .None
+}
+
+/// Reads every .yaml file in `dir`.
+pub fn load(dir: str) -> Files needs { std.sys.Fs } fails { std.sys.IoError, Broken } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        if e.name.ends_with(".yaml") { names.push(e.name.clone()) }
+    }
+    names.sort()
+    let retroarch: Option<cocoon.node.Node> = .None
+    let docs: Vec<Platform> = []
+    for file in names {
+        let id = std.text.show(file[..file.len() - 5])
+        let src = std.sys.Fs.read(std.path.join(dir, file))?
+        let doc = cocoon.yaml11.read(src, id, .Typed) catch {
+            cocoon.yaml11.Error { why } => fail Broken { why: "$id: $why" }
+        }
+        if id == "retroarch" { retroarch = .Some(move doc) } else { docs.push(Platform { id, doc: move doc }) }
+    }
+    let .Some(cores) = move retroarch else { fail Broken { why: "$dir has no retroarch.yaml" } }
+    Files { retroarch: move cores, docs: move docs }
+}
+
+/// The whole catalogue, platforms in ID order.
+pub fn build(files: Files) -> cocoon.node.Node fails { Broken } {
+    let order: Vec<u64> = [i for i in 0..files.docs.len()]
+    order.sort_by { a, b => files.docs[a].id.cmp(files.docs[b].id) }
+    let all: Vec<cocoon.node.Node> = []
+    for i in order { all.push(expand(files.docs[i].id, files.docs[i].doc, files.retroarch)?) }
+    .Map([pair("format", .Int("1")), pair("platforms", .List(all))])
+}
+
+priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair {
+    cocoon.node.Pair { key: key.clone(), value: move value }
+}
+
+priv fn need(n: cocoon.node.Node, key: str, where_: str) -> view cocoon.node.Node from { n } fails { Broken } {
+    let .Some(v) = n.get(key) else { fail Broken { why: "$where_ needs $key" } }
+    v
+}
+
+priv fn files_regex(exts: Vec<str>) -> str {
+    let out = r"^(.*)\.(?:"
+    for i in 0..exts.len() {
+        if i > 0 { out.push("|") }
+        out.push(exts[i].replace(".", r"\."))
+    }
+    out.push(")$")
+    out
+}
+
+priv fn ignore_regex(exts: Vec<str>) -> str {
+    if exts.is_empty() { return ANY_FILE }
+    "${r"^(?!(?:\._|\.).*).*(?<!"}${std.text.join(exts, "|")})$$"
+}
+
+/// A line of text with the blanks after it cut off.
+priv fn line(s: str) -> str {
+    let to = s.len()
+    while to > 0 && (s.byte(to - 1) == ' ' || s.byte(to - 1) >= 9 && s.byte(to - 1) <= 13) { to -= 1 }
+    std.text.show(s[..to])
+}
+
+priv fn extra_line(key: str, value: cocoon.node.Node) -> str fails { Broken } {
+    match value {
+        .Map(ps) => {
+            if ps.len() != 1 { fail Broken { why: "$key: a typed extra has one type" } }
+            let kind = ps[0].key
+            let .Some(option) = named(TYPED_EXTRAS, kind) else { fail Broken { why: "$key: unknown type $kind" } }
+            let text = if kind == "bool" && ps[0].value is .Bool(yes) {
+                if yes { "true" } else { "false" }
+            } else if kind == "list" || kind == "ints" {
+                std.text.join([v.show() for v in ps[0].value.items()], ",")
+            } else {
+                ps[0].value.show()
+            }
+            "$option $key $text"
+        }
+        .Null => "-e $key"
+        _ => line("-e $key ${value.show()}")
+    }
+}
+
+priv fn flag_line(flag: str) -> str fails { Broken } {
+    let .Some(option) = named(FLAGS, flag) else { fail Broken { why: "unknown flag $flag" } }
+    option
+}
+
+/// What is passed to `am start` for a player with its own app.
+priv fn app_lines(item: cocoon.node.Node) -> Vec<str> fails { Broken } {
+    let lines: Vec<str> = []
+    if item.get("am") is .Some(am) {
+        for l in am.show().split("\n") {
+            let t = l.trim()
+            if !t.is_empty() { lines.push(t) }
+        }
+        return lines
+    }
+    lines.push("-n ${need(item, "app", "a player")?.show()}")
+    let action: Option<str> = .None
+    if item.find("action") is .Some(a) { action = .Some(a.show()) }
+    let data: Option<str> = .None
+    if item.find("data") is .Some(d) { data = .Some(d.show()) }
+    let game_extra: Option<str> = .None
+    if item.get("game") is .Some(game) {
+        if game.is_text("uri") || game.is_text("path") {
+            data = .Some("{file.${game.show()}}")
+            if action is .None { action = .Some("view") }
+        } else if game.is_map() {
+            let as_uri = game.get("as") is .Some(kind) && kind.is_text("uri")
+            let key = need(game, "extra", "game")?.show()
+            game_extra = .Some("-e $key ${if as_uri { "{file.uri}" } else { "{file.path}" }}")
+        }
+    }
+    if action is .Some(a) && a != "none" && !a.is_empty() { lines.push("-a ${named(ACTIONS, a) ?? a.clone()}") }
+    for c in item.names_at("category") { lines.push("-c ${named(CATEGORIES, c) ?? c.clone()}") }
+    if data is .Some(d) { lines.push("-d $d") }
+    if item.get("type") is .Some(t) { lines.push("-t ${t.show()}") }
+    if game_extra is .Some(e) { lines.push(e.clone()) }
+    if item.get("extras") is .Some(extras) && extras is .Map(ps) {
+        for p in ps { lines.push(extra_line(p.key, p.value)?) }
+    }
+    for f in item.names_at("flags") { lines.push(flag_line(f)?) }
+    lines
+}
+
+priv fn app_player(item: cocoon.node.Node, prefix: str) -> cocoon.node.Node fails { Broken } {
+    let id: str = if item.get("id") is .Some(own) && own.truthy() { own.show() } else {
+        let app = need(item, "app", "a player with no id")?.show()
+        "$prefix.${app.split("/")[0]}"
+    }
+    let out: Vec<cocoon.node.Pair> = [pair("id", .Text(id)), pair("name", need(item, "name", "a player")?.to_owned())]
+    if item.get("was") is .Some(was) && was.truthy() { out.push(pair("was", .List(was.items()))) }
+    if item.get("regex") is .Some(regex) && regex.truthy() {
+        out.push(pair("acceptedFilenameRegex", regex.to_owned()))
+    } else if item.has("files") {
+        out.push(pair("acceptedFilenameRegex", .Text(files_regex(item.names_at("files")))))
+    }
+    out.push(pair("amStartArguments", .Text(std.text.join(app_lines(item)?, "\n"))))
+    let extra: Vec<cocoon.node.Pair> = []
+    if item.get("extra") is .Some(more) { cocoon.node.put_all(mut extra, more) }
+    if item.get("resumes") is .Some(r) && r is .Bool(yes) && !yes {
+        cocoon.node.put(mut extra, "cantResume", .Bool(true))
+    }
+    if !extra.is_empty() { out.push(pair("extra", .Map(extra))) }
+    .Map(out)
+}
+
+/// A core's settings: its own in retroarch.yaml, then each layer over them.
+priv fn core_settings(core: str, retroarch: cocoon.node.Node, layers: Vec<cocoon.node.Node>)
+    -> cocoon.node.Node fails { Broken } {
+    let own = need(need(retroarch, "cores", "retroarch.yaml")?, core, "retroarch.yaml > cores")?
+    let builds: Vec<cocoon.node.Node> = []
+    if need(retroarch, "builds", "retroarch.yaml")? is .Map(ps) {
+        for p in ps { builds.push(.Text(p.key.clone())) }
+    }
+    let s: Vec<cocoon.node.Pair> = [
+        pair("name", .Text(core.clone())),
+        pair("id", .Text(core.clone())),
+        pair("builds", .List(builds)),
+        pair("launch", .Text("standard")),
+    ]
+    if own.is_map() { cocoon.node.put_all(mut s, own) } else { s.push(pair("files", own.to_owned())) }
+    for l in layers { cocoon.node.put_all(mut s, l) }
+    .Map(s)
+}
+
+/// The cores of a `retroarch:` entry, each with the settings written beside it.
+pub fn core_entries(item: cocoon.node.Node) -> Vec<cocoon.node.Pair> {
+    let out: Vec<cocoon.node.Pair> = []
+    for entry in item.items_at("retroarch") {
+        match entry {
+            .Map(ps) => {
+                if ps.len() > 0 { out.push(pair(ps[0].key, ps[0].value.clone())) }
+            }
+            _ => out.push(pair(entry.show(), .Null))
+        }
+    }
+    out
+}
+
+priv fn retroarch_players(item: cocoon.node.Node, prefix: str, doc: cocoon.node.Node, retroarch: cocoon.node.Node,
+    mut out: Vec<cocoon.node.Node>) fails { Broken } {
+    let group: Vec<cocoon.node.Pair> = []
+    if item is .Map(ps) {
+        for p in ps {
+            if p.key != "retroarch" { group.push(p.clone()) }
+        }
+    }
+    let shared: cocoon.node.Node = .Map(group)
+    let cores = core_entries(item)
+    let settings: Vec<cocoon.node.Node> = []
+    for c in cores {
+        let layers: Vec<cocoon.node.Node> = []
+        if doc.get("retroarch") is .Some(own) && own.get(c.key) is .Some(here) { layers.push(here.to_owned()) }
+        layers.push(shared.clone())
+        layers.push(c.value.clone())
+        settings.push(core_settings(c.key, retroarch, layers)?)
+    }
+    let builds = need(retroarch, "builds", "retroarch.yaml")?
+    let .Map(about) = builds else { fail Broken { why: "retroarch.yaml > builds: expected a mapping" } }
+    for b in about {
+        let app = need(b.value, "app", "retroarch.yaml > builds")?.show()
+        let build_name = need(b.value, "name", "retroarch.yaml > builds")?.show()
+        for i in 0..cores.len() {
+            let core = cores[i].key
+            let s = settings[i]
+            if !s.names_at("builds").contains(b.key) { continue }
+            let launch = need(need(retroarch, "launches", "retroarch.yaml")?, need(s, "launch", core)?.show(),
+                "retroarch.yaml > launches")?
+            let extras: Vec<cocoon.node.Pair> = []
+            cocoon.node.put_all(mut extras, need(launch, "extras", "a launch")?)
+            if s.get("extras") is .Some(own) && own is .Map(ps) {
+                for p in ps {
+                    if p.value is .Null {
+                        extras.retain { e => e.key != p.key }
+                    } else {
+                        cocoon.node.put(mut extras, p.key, p.value.clone())
+                    }
+                }
+            }
+            let activity = if s.get("activity") is .Some(a) { a.show() } else {
+                need(retroarch, "activity", "retroarch.yaml")?.show()
+            }
+            let lines: Vec<str> = ["-n $app/$activity"]
+            for e in extras {
+                lines.push(line("-e ${e.key} ${e.value.show().replace("{app}", app).replace("{core}", core)}"))
+            }
+            for f in if s.has("flags") { s.names_at("flags") } else { launch.names_at("flags") } {
+                lines.push(flag_line(f)?)
+            }
+            let _ = need(s, "files", core)?
+            out.push(.Map([
+                pair("id", .Text("$prefix.${b.key}.${need(s, "id", core)?.show()}")),
+                pair("name", .Text("${need(s, "name", core)?.show()} ($build_name)")),
+                pair("acceptedFilenameRegex", .Text(files_regex(s.names_at("files")))),
+                pair("amStartArguments", .Text(std.text.join(lines, "\n"))),
+            ]))
+        }
+    }
+}
+
+priv fn expand(id: str, doc: cocoon.node.Node, retroarch: cocoon.node.Node) -> cocoon.node.Node fails { Broken } {
+    let prefix = if doc.get("idPrefix") is .Some(p) { p.show() } else { id.clone() }
+    let players: Vec<cocoon.node.Node> = []
+    for item in doc.items_at("players") {
+        if item.has("retroarch") {
+            retroarch_players(item, prefix, doc, retroarch, mut players) catch {
+                Broken { why } => fail Broken { why: "$id: $why" }
+            }
+        } else {
+            players.push(app_player(item, prefix) catch { Broken { why } => fail Broken { why: "$id: $why" } })
+        }
+    }
+    let extra: Vec<cocoon.node.Pair> = []
+    if doc.get("extra") is .Some(more) { cocoon.node.put_all(mut extra, more) }
+    if doc.get("folders") is .Some(f) { cocoon.node.put(mut extra, "folderAliases", f.to_owned()) }
+    if doc.get("storefronts") is .Some(s) { cocoon.node.put(mut extra, "pcStorefronts", s.to_owned()) }
+    let out: Vec<cocoon.node.Pair> = [pair("id", .Text(id.clone())), pair("name", need(doc, "name", id)?.to_owned())]
+    if doc.get("description") is .Some(d) && d.truthy() { out.push(pair("description", d.to_owned())) }
+    if doc.get("regex") is .Some(r) && r.truthy() {
+        out.push(pair("acceptedFilenameRegex", r.to_owned()))
+    } else {
+        out.push(pair("acceptedFilenameRegex", .Text(ignore_regex(doc.names_at("ignore")))))
+    }
+    let scrape: cocoon.node.Node = if doc.get("scrape") is .Some(s) && s.truthy() { s.to_owned() } else { .Null }
+    if scrape.find("retroachievements") is .Some(ids) {
+        out.push(pair("retroAchievementsConsoleIds", .List(ids.items())))
+    }
+    if !extra.is_empty() { out.push(pair("extra", .Map(extra))) }
+    if doc.get("was") is .Some(was) && was.truthy() { out.push(pair("was", .List(was.items()))) }
+    out.push(pair("cocoon", if doc.get("cocoon") is .Some(c) && c.truthy() { c.to_owned() } else { .Map([]) }))
+    if !(scrape is .Null) { out.push(pair("scrape", move scrape)) }
+    out.push(pair("players", .List(players)))
+    .Map(out)
+}

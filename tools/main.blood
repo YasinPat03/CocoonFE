@@ -1,0 +1,280 @@
+/// The command line: `cocoon check`, `cocoon build`, and the two readers on their own.
+namespace cocoon
+
+@derive(cli.Command)
+pub enum Command {
+    @cli.Command(help: "Check the platform files and Amber's save rules")
+    Check {
+        @cli.Command(help: "The published android.json. Lists what changed and fails if a player ID has gone")
+        previous: Option<str>
+        @cli.Command(help: "The repository", default: ".")
+        root: str
+    }
+    @cli.Command(help: "Write android.json, manifest.json and the save rules")
+    Build {
+        @cli.Command(help: "The folder to write to")
+        out: str
+        @cli.Command(help: "A folder with the published manifest.json, to count versions from")
+        previous: Option<str>
+        @cli.Command(help: "The repository", default: ".")
+        root: str
+    }
+    @cli.Command(help: "Print YAML files as one JSON object, by file name")
+    Yaml {
+        @cli.Command(help: "Keep every value as the text it was written as")
+        text: bool
+        @cli.Command(positional: true, help: "Files to read")
+        files: Vec<str>
+    }
+    @cli.Command(help: "Read file patterns from standard input and list those java.util.regex refuses")
+    Regex
+}
+
+/// A message for the person running the command, which then fails.
+pub struct Stop { why: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        match cli.parse<Command>(std.os.args())? {
+            .Check { previous, root } => check(root, previous)?
+            .Build { out, previous, root } => {
+                build(root, out, previous)?
+                0
+            }
+            .Yaml { text, files } => {
+                print_yaml(files, text)?
+                0
+            }
+            .Regex => check_patterns()?
+        }
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("can't read or write $path")
+            1
+        }
+        cocoon.platforms.Broken { why } => {
+            std.sys.Stdio.eprintln(why)
+            1
+        }
+        Stop { why } => {
+            std.sys.Stdio.eprintln(why)
+            1
+        }
+        u => cli.report(u),
+    }
+}
+
+priv fn json_file(path: str) -> cocoon.node.Node needs { std.sys.Fs } fails { std.sys.IoError, Stop } {
+    cocoon.node.from_json(std.sys.Fs.read(path)?) catch {
+        std.json.Bad { .. } => fail Stop { why: "$path isn't JSON" }
+        _ => ?
+    }
+}
+
+/// The file patterns in a catalogue, each once, in order.
+pub fn patterns(catalogue: cocoon.node.Node) -> Vec<str> {
+    let all: Set<str> = Set.new()
+    for p in catalogue.items_at("platforms") {
+        for r in p.names_at("acceptedFilenameRegex") { let _ = all.insert(r.clone()) }
+        for player in p.items_at("players") {
+            for r in player.names_at("acceptedFilenameRegex") { let _ = all.insert(r.clone()) }
+        }
+    }
+    let out: Vec<str> = [r.clone() for r in all.items_view()]
+    out.sort()
+    out
+}
+
+/// Players that share an ID, or use one Cocoon keeps for itself.
+pub fn player_ids(catalogue: cocoon.node.Node) -> Vec<str> {
+    let found: Vec<str> = []
+    let owner: Map<str, str> = Map.new()
+    for p in catalogue.items_at("platforms") {
+        let pid = if p.get("id") is .Some(v) { v.show() } else { "" }
+        for player in p.items_at("players") {
+            let id = if player.get("id") is .Some(v) { v.show() } else { "" }
+            let first = owner.lookup(id)
+            if first is .Some(other) { found.push("$pid: player ID $id is also used on $other") }
+            if id.starts_with("custom.") {
+                found.push("$pid: player ID $id starts with custom., which Cocoon keeps for players people add themselves")
+            }
+            if first is .None { owner.insert(id, pid.clone()) }
+        }
+    }
+    found
+}
+
+priv fn check(root: str, previous: Option<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, cocoon.platforms.Broken, Stop } {
+    let files = cocoon.platforms.load(std.path.join(root, "android"))?
+    let found = cocoon.problems.find(files, json_file(std.path.join(root, "tools/cocoon.json"))?)
+    let changes: Vec<str> = []
+    let out = std.bytes.Bytes.new()
+    if found.is_empty() {
+        try {
+            let catalogue = cocoon.platforms.build(files)?
+            found.append_move(player_ids(catalogue))
+            for p in patterns(catalogue) {
+                cocoon.java_regex.check(p) catch {
+                    cocoon.java_regex.Refused { why } => found.push("file pattern $p: $why")
+                }
+            }
+            if previous is .Some(path) && std.sys.Fs.exists(path)? {
+                let report = cocoon.changes.compare(json_file(path)?, catalogue, files)
+                for f in report.found { found.push(f.clone()) }
+                changes = report.changes.clone()
+            }
+            let platforms = catalogue.items_at("platforms")
+            let players: u64 = 0
+            for p in platforms { players += p.items_at("players").len() }
+            out.push_str("${platforms.len()} platforms, $players players.\n")
+        } catch {
+            cocoon.platforms.Broken { why } => found.push("couldn't build the catalogue: $why")
+            _ => ?
+        }
+    }
+    for path in cocoon.save_rules.FILES {
+        let rules = cocoon.save_rules.read(std.path.join(root, path)) catch {
+            cocoon.yaml11.Error { why } => {
+                found.push("$path: $why")
+                continue
+            }
+            _ => ?
+        }
+        let more = cocoon.save_rules.problems(rules, path)
+        if more.is_empty() {
+            let emulators = rules_count(rules.doc, "emulators")
+            out.push_str("$path: save rules for $emulators emulators on ${rules_count(rules.doc, "platforms")} platforms.\n")
+        }
+        found.append_move(move more)
+    }
+    if !changes.is_empty() {
+        out.push_str("\nChanges from the published catalogue:\n")
+        for c in changes { out.push_str("- $c\n") }
+    }
+    if !found.is_empty() {
+        out.push_str("\n${found.len()} problems:\n")
+        for f in found { out.push_str("- $f\n") }
+    }
+    std.sys.Stdio.write_out(out)?
+    if found.is_empty() { 0 } else { 1 }
+}
+
+priv fn rules_count(doc: cocoon.node.Node, key: str) -> u64 {
+    if doc.get(key) is .Some(v) && v is .Map(ps) { ps.len() } else { 0 }
+}
+
+priv fn hex_digest(data: [u8]) -> str {
+    let sum = std.crypto.sha256(data)
+    std.text.to_hex([b for b in sum])
+}
+
+priv fn number(n: cocoon.node.Node, key: str) -> u64 {
+    if n.get(key) is .Some(v) { std.num.parse_u64(v.show()) ?? 0 } else { 0 }
+}
+
+/// One more than `last` when `old` was published with other contents.
+priv fn bumped(old: cocoon.node.Node, last: str, digest: str) -> u64 {
+    if old.get("sha256") is .Some(sum) && sum.is_text(digest) { number(old, last) } else { number(old, last) + 1 }
+}
+
+priv fn build(root: str, out: str, previous: Option<str>)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, cocoon.platforms.Broken, Stop } {
+    let catalogue = cocoon.platforms.build(cocoon.platforms.load(std.path.join(root, "android"))?)?
+    let data = std.bytes.Bytes.with_capacity(1048576)
+    cocoon.node.push_json(mut data, catalogue)
+    let digest = hex_digest(data)
+    let version: u64 = 1
+    let old: cocoon.node.Node = .Null
+    if previous is .Some(dir) {
+        let published = std.path.join(dir, "manifest.json")
+        if std.sys.Fs.exists(published)? {
+            old = json_file(published)?
+            version = bumped(old, "version", digest)
+        }
+    }
+    std.sys.Fs.make_dir_all(out)?
+    let size = data.len()
+    std.sys.Fs.write(std.path.join(out, "android.json"), data.into_vec())?
+    let said = ""
+    let entries = ""
+    for path in cocoon.save_rules.FILES {
+        let rules = cocoon.save_rules.read(std.path.join(root, path)) catch {
+            cocoon.yaml11.Error { why } => fail Stop { why: "$path: $why" }
+            _ => ?
+        }
+        let .Some(format) = cocoon.save_rules.format(rules.doc) else { fail Stop { why: "$path: no format number" } }
+        let sum = hex_digest(rules.data)
+        let bytes = rules.data.len()
+        let revision: u64 = 1
+        if old.get("amber") is .Some(amber) {
+            for e in amber.items_at("save_rules") {
+                if number(e, "format") == format { revision = bumped(e, "revision", sum) }
+            }
+        }
+        let to = std.path.join(out, path)
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? out)?
+        std.sys.Fs.write(to, rules.data)?
+        if !entries.is_empty() { entries.push(",") }
+        entries.push("""
+
+                  {
+                    "format": $format,
+                    "revision": $revision,
+                    "file": "$path",
+                    "size": $bytes,
+                    "sha256": "$sum"
+                  }
+            """)
+        said.push("$path format $format revision $revision, $bytes bytes, sha256 $sum\n")
+    }
+    let manifest = """
+        {
+          "format": 1,
+          "version": $version,
+          "file": "android.json",
+          "size": $size,
+          "sha256": "$digest",
+          "amber": {
+            "save_rules": [$entries
+            ]
+          }
+        }
+
+        """
+    std.sys.write_text(std.path.join(out, "manifest.json"), manifest)?
+    said.push("android.json version $version, $size bytes, sha256 $digest\n")
+    std.sys.Stdio.write_out(said)?
+}
+
+priv fn print_yaml(files: Vec<str>, text: bool)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Stop } {
+    let all: Vec<cocoon.node.Pair> = []
+    for path in files {
+        let base = std.path.normalize(path).replace("\\", "/")
+        let parts = base.split("/")
+        let name = parts[parts.len() - 1].replace(".yaml", "")
+        let src = std.sys.Fs.read(path)?
+        let doc = cocoon.yaml11.read(src, name, if text { .Text } else { .Typed }) catch {
+            cocoon.yaml11.Error { why } => fail Stop { why: "$name: $why" }
+        }
+        cocoon.node.put(mut all, name, move doc)
+    }
+    let out = std.bytes.Bytes.new()
+    cocoon.node.push_json(mut out, .Map(all))
+    out.push_byte('\n')
+    std.sys.Stdio.write_out(out)?
+}
+
+priv fn check_patterns() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.text.from_utf8_lossy(std.sys.Stdio.read_all_bytes(std.u64.MAX)?)
+    let out = std.bytes.Bytes.new()
+    for p in input.lines() {
+        if p.is_empty() { continue }
+        cocoon.java_regex.check(p) catch {
+            cocoon.java_regex.Refused { why } => out.push_str("$p: $why\n")
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    if out.is_empty() { 0 } else { 1 }
+}

@@ -1,0 +1,102 @@
+/// Compares the catalogue with the published one.
+namespace cocoon.changes
+
+pub struct Report {
+    /// What must not be published: players or platforms that went without a word.
+    pub found: Vec<str> = []
+    pub changes: Vec<str> = []
+}
+
+priv fn list(n: cocoon.node.Node, key: str) -> Vec<cocoon.node.Node> { n.items_at(key) }
+
+priv fn id(n: cocoon.node.Node) -> str { if n.get("id") is .Some(v) { v.show() } else { "" } }
+
+/// Where each ID is in `items`.
+priv fn index(items: Vec<cocoon.node.Node>) -> Map<str, u64> {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..items.len() { at.insert(id(items[i]), i) }
+    at
+}
+
+pub fn compare(previous: cocoon.node.Node, current: cocoon.node.Node, files: cocoon.platforms.Files) -> Report {
+    let r = Report {}
+    let before = list(previous, "platforms")
+    let after = list(current, "platforms")
+    let was_at = index(before)
+    let now_at = index(after)
+    let renamed: Map<str, str> = Map.new()
+    for p in after {
+        for old in p.names_at("was") { renamed.insert(old.clone(), id(p)) }
+    }
+    for pid in sorted(now_at) {
+        if !was_at.contains(pid) { r.changes.push("$pid: new platform") }
+    }
+    for pid in sorted(was_at) {
+        if now_at.contains(pid) { continue }
+        if renamed.lookup(pid) is .Some(to) {
+            r.changes.push("$pid: renamed to $to")
+        } else {
+            r.found.push("$pid: the platform is gone. If it was renamed, add it to the new platform's was:")
+        }
+    }
+    for old in before {
+        let was_id = id(old)
+        let at = now_at.lookup(was_id) ?? (now_at.lookup(renamed.lookup(was_id) ?? "") ?? std.u64.MAX)
+        if at != std.u64.MAX { platform(mut r, old, after[at], files) }
+    }
+    r
+}
+
+priv fn sorted(m: Map<str, u64>) -> Vec<str> {
+    let keys: Vec<str> = [k.clone() for k in m.keys_view()]
+    keys.sort()
+    keys
+}
+
+priv fn platform(mut r: Report, old: cocoon.node.Node, new: cocoon.node.Node, files: cocoon.platforms.Files) {
+    let pid = id(new)
+    let allowed: Vec<str> = []
+    for f in files.docs {
+        if f.id != pid { continue }
+        allowed = f.doc.names_at("retired")
+        for item in f.doc.items_at("players") {
+            for w in item.names_at("was") { allowed.push(w.clone()) }
+        }
+    }
+    let old_players = list(old, "players")
+    let new_players = list(new, "players")
+    let old_at = index(old_players)
+    let new_at = index(new_players)
+    for p in old_at.keys_view() {
+        if new_at.contains(p) { continue }
+        if allowed.contains(p) {
+            r.changes.push("$pid: $p retired or renamed")
+        } else {
+            r.found.push("$pid: player $p is gone. If it was renamed, add was: [$p] to it; if it was removed, add it to the platform's retired:")
+        }
+    }
+    for p in new_at.keys_view() {
+        if !old_at.contains(p) { r.changes.push("$pid: new player $p") }
+    }
+    for p in new_at.keys_view() {
+        if old_at.lookup(p) is .Some(i) && !cocoon.node.same(old_players[i], new_players[new_at.lookup(p) ?? 0]) {
+            r.changes.push("$pid: $p changed")
+        }
+    }
+    let kept_before = [p.clone() for p in old_at.keys_view() if new_at.contains(p)]
+    let kept_now = [p.clone() for p in new_at.keys_view() if old_at.contains(p)]
+    if kept_before != kept_now { r.changes.push("$pid: players reordered") }
+    if !cocoon.node.same(without_players(old), without_players(new)) {
+        r.changes.push("$pid: platform details changed")
+    }
+}
+
+priv fn without_players(n: cocoon.node.Node) -> cocoon.node.Node {
+    let out: Vec<cocoon.node.Pair> = []
+    if n is .Map(ps) {
+        for p in ps {
+            if p.key != "players" { out.push(p.clone()) }
+        }
+    }
+    .Map(out)
+}
