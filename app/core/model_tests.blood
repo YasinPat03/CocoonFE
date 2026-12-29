@@ -13,6 +13,7 @@ priv fn library(n: u64) -> bloody.model.Model {
         m.games.push(bloody.library.Game { key: "gba/$c.gba", path: "/r/gba/$c.gba", file: "$c.gba", title: "Game $c", platform: 0, art: "" })
     }
     m.saved.root = "/r"
+    m.saved.columns = 5
     m.installed = ["two"]
     m.refresh()
     m.go(1)
@@ -48,7 +49,91 @@ test "plays with the installed player and records the session" {
     m.refresh()
     assert m.saved.secs("gba/1.gba") == 90 && m.sections.contains(.Recent)
     m.go(0)
-    assert m.items == [1]
+    assert m.items == [1] && m.current() is .None
+    m.press(.Down)
+    assert m.focused() == .Some(.Recent) && m.current() == .Some(1)
+}
+
+test "each zoom level keeps its own home screen" {
+    let m = library(6)
+    m.go(0)
+    m.act(.Add(.Game("gba/3.gba")))
+    assert m.focused() == .Some(.Game("gba/3.gba")) && m.current() == .Some(3) && m.saved.boards.len() == 1
+    m.act(.Zoom(1))
+    m.act(.Edit { size: true })
+    m.press(.Left)
+    m.press(.Right)
+    m.press(.Accept)
+    assert m.saved.boards.len() == 2 && m.edit is .None
+    let (items, wide) = m.board()
+    assert items[4].kind == .Game("gba/3.gba") && wide[4].w == 2
+    m.act(.Zoom(-1))
+    let (_, five) = m.board()
+    assert five[4].w == 1
+    // Taking it off removes it everywhere.
+    m.act(.TakeOff)
+    assert m.saved.boards[0].items.len() == 4 && m.saved.boards[1].items.len() == 4
+    m.act(.ResetHome)
+    assert m.saved.boards.len() == 1
+}
+
+test "moves an item across pages and can cancel" {
+    let m = library(2)
+    m.go(0)
+    m.saved.columns = 6
+    m.act(.Add(.Last))
+    let (_, before) = m.board()
+    m.act(.Edit { size: false })
+    for _ in 0..7 { m.press(.Right) }
+    let .Some(e) = m.edit else { assert false; return }
+    assert before[4].page == 0 && e.spot.page == 1
+    m.press(.Left)
+    m.press(.Back)
+    let (_, after) = m.board()
+    assert after == before && m.edit is .None
+}
+
+test "a console folder opens its games" {
+    let m = library(2)
+    m.go(0)
+    let (items, _) = m.board()
+    assert items[3].kind == .Console("gba")
+    m.focus = 3
+    m.press(.Accept)
+    assert m.sections[m.section] is .Platform(0)
+}
+
+test "settings turn pages and keep their place" {
+    let m = library(2)
+    m.act(.Settings)
+    m.press(.Right)
+    assert m.menus[0].page == .Some(1)
+    m.press(.Accept)
+    assert m.menus.len() == 1 && m.menus[0].rows[0].note == "4 columns"
+    m.press(.Left)
+    m.press(.Down)
+    m.press(.Accept)
+    m.press(.Down)
+    m.press(.Accept)
+    m.press(.Back)
+    assert m.look().accent == bloody.theme.ACCENTS[0].1 && m.menus[0].rows[1].note == "Mint" && m.menus[0].at == 1
+}
+
+test "a page has the rows asked for, and scrolling keeps the selection in view" {
+    let m = library(60)
+    m.act(.Rows)
+    m.act(.Rows)
+    m.act(.Rows)
+    assert m.grid().rows == 3 && m.shown() == (0, 15)
+    let g = m.grid()
+    assert g.y + (g.cell + g.gap) * 3.0 - g.gap <= m.height - 75.0
+    m.act(.Layout)
+    assert m.saved.layout is .Scroll && m.shown() == (0, 10)
+    m.press(.Down)
+    m.press(.Down)
+    assert m.shown() == (5, 15) && m.sel == 10
+    m.press(.Up)
+    assert m.shown() == (5, 15)
 }
 
 test "says so instead of starting a player that isn't there" {
@@ -114,9 +199,13 @@ test "every button is safe on an empty library and in every menu" {
         for _ in 0..20000 {
             seed = seed * 48271 % 2147483647
             m.press(all[seed % 12])
+            if seed % 41 == 0 { m.saved.layout = [bloody.store.Layout.Pages, .Scroll, .Row, .Flow][seed / 41 % 4] }
+            let _ = m.app_widgets()
+            let _ = m.home_pictures()
             m.width = if seed % 3 == 0 { 320.0 } else { 960.0 }
             m.out.clear()
             m.wants.clear()
+            if m.saved.boards.len() > 9 { assert false }
             let (a, b) = m.shown()
             assert a <= b && b <= m.items.len() && m.section < m.sections.len()
             if n > 0 && m.saved.hidden.len() == n { m.act(.Unhide) }

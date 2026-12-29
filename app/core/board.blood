@@ -1,0 +1,225 @@
+/// The home screen: games, consoles, folders and widgets of any size on pages of cells.
+namespace bloody.board
+
+@derive(Eq) pub enum Kind { Game(str), Folder(str), Console(str), Clock, Recent, Last, Week, Random, Picture(str), App(u64) }
+
+/// A place in cells.
+@derive(Copy, Eq) pub struct Spot { pub page: u64, pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
+
+pub struct Item { pub kind: Kind, pub at: Spot }
+
+/// One zoom level's layout.
+pub struct Board { pub columns: u64, pub items: Vec<Item> }
+
+@derive(Copy, Eq) pub enum Way { Up, Down, Left, Right }
+
+/// How a kind is written in the saved file.
+pub fn Kind.word(k: Kind) -> str {
+    match k {
+        .Game(key) => "game:$key", .Folder(name) => "folder:$name", .Console(id) => "console:$id", .Clock => "clock", .Recent => "recent", .Last => "last"
+        .Week => "week", .Random => "random", .Picture(path) => "picture:$path", .App(id) => "app:$id"
+    }
+}
+
+priv fn after(word: str, start: str) -> Option<str> {
+    if word.starts_with(start) { .Some(std.text.show(word[start.len()..])) } else { .None }
+}
+
+pub fn kind_of(word: str) -> Option<Kind> {
+    if after(word, "game:") is .Some(key) { return .Some(.Game(key)) }
+    if after(word, "folder:") is .Some(name) { return .Some(.Folder(name)) }
+    if after(word, "console:") is .Some(id) { return .Some(.Console(id)) }
+    if after(word, "picture:") is .Some(path) { return .Some(.Picture(path)) }
+    if after(word, "app:") is .Some(n) {
+        let id = std.num.parse_u64(n) ?? 0
+        return if id > 0 { .Some(.App(id)) } else { .None }
+    }
+    match word {
+        "clock" => .Some(.Clock), "recent" => .Some(.Recent), "last" => .Some(.Last), "week" => .Some(.Week), "random" => .Some(.Random)
+        _ => .None
+    }
+}
+
+/// The zoom level the first home screen is made for.
+pub const COLUMNS: u64 = 6
+
+/// Before anything is changed: the widgets, then a folder for each console with games.
+pub fn starting(consoles: Vec<str>) -> Vec<Item> {
+    let out: Vec<Item> = [
+        Item { kind: .Clock, at: Spot { page: 0, x: 0, y: 0, w: 2, h: 1 } },
+        Item { kind: .Recent, at: Spot { page: 0, x: 2, y: 0, w: 4, h: 1 } },
+        Item { kind: .Week, at: Spot { page: 0, x: 0, y: 1, w: 2, h: 2 } },
+    ]
+    for i in 0..consoles.len() {
+        let at = if i < 8 { Spot { page: 0, x: 2 + i % 4, y: 1 + i / 4, w: 1, h: 1 } }
+            else { Spot { page: 1 + (i - 8) / 18, x: (i - 8) % 6, y: (i - 8) % 18 / 6, w: 1, h: 1 } }
+        out.push(Item { kind: .Console(consoles[i].clone()), at })
+    }
+    out
+}
+
+priv fn least(a: u64, b: u64) -> u64 { std.num.min<u64>(a, b) }
+priv fn most(a: u64, b: u64) -> u64 { std.num.max<u64>(a, b) }
+
+priv fn overlap(a: Spot, b: Spot) -> bool {
+    a.page == b.page && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+priv fn free(taken: Vec<Spot>, s: Spot) -> bool {
+    for t in taken { if overlap(t, s) { return false } }
+    true
+}
+
+/// Fits every item on pages of `cols` by `rows`. Nothing overlaps or hangs over an edge.
+/// With `keep`, an item stays where it was put if it can. Without, they close up from the first page.
+/// `first` gets its place before the others, which make way for it.
+pub fn arrange(items: Vec<Item>, cols: u64, rows: u64, keep: bool, first: Option<u64>) -> Vec<Spot> {
+    let out: Vec<Spot> = [i.at for i in items]
+    let taken: Vec<Spot> = []
+    let order: Vec<u64> = []
+    if first is .Some(f) && f < items.len() { order.push(f) }
+    // Those that still fit where they are go before those that have to move.
+    for i in 0..items.len() { if !order.contains(i) { order.push(i) } }
+    let homeless: Vec<u64> = []
+    for i in order {
+        let a = items[i].at
+        let s = Spot { page: a.page, x: a.x, y: a.y, w: least(most(a.w, 1), cols), h: least(most(a.h, 1), rows) }
+        out[i] = s
+        if keep && s.x + s.w <= cols && s.y + s.h <= rows && free(taken, s) { taken.push(s) } else { homeless.push(i) }
+    }
+    for i in homeless {
+        let s = out[i]
+        let page = if keep { s.page } else { 0 }
+        loop {
+            if place(taken, s, page, cols, rows) is .Some(got) {
+                out[i] = got
+                taken.push(got)
+                break
+            }
+            page += 1
+        }
+    }
+    close_gaps(mut out)
+    out
+}
+
+priv fn place(taken: Vec<Spot>, s: Spot, page: u64, cols: u64, rows: u64) -> Option<Spot> {
+    for y in 0..rows - s.h + 1 {
+        for x in 0..cols - s.w + 1 {
+            let at = Spot { page, x, y, w: s.w, h: s.h }
+            if free(taken, at) { return .Some(at) }
+        }
+    }
+    .None
+}
+
+/// Renumbers the pages so none is empty.
+priv fn close_gaps(mut spots: Vec<Spot>) {
+    let used: Vec<u64> = []
+    for s in spots { if !used.contains(s.page) { used.push(s.page) } }
+    used.sort()
+    for i in 0..spots.len() {
+        for n in 0..used.len() {
+            if used[n] == spots[i].page {
+                let s = spots[i]
+                spots[i] = Spot { page: n, x: s.x, y: s.y, w: s.w, h: s.h }
+                break
+            }
+        }
+    }
+}
+
+pub fn pages(spots: Vec<Spot>) -> u64 {
+    let n: u64 = 1
+    for s in spots { n = most(n, s.page + 1) }
+    n
+}
+
+/// How far apart two spans are, or 0 when they meet.
+priv fn gap(a: u64, an: u64, b: u64, bn: u64) -> u64 { if a >= b + bn { a - (b + bn) + 1 } else if b >= a + an { b - (a + an) + 1 } else { 0 } }
+
+/// The item a direction leads to. Left and Right carry on to the next page.
+pub fn next(spots: Vec<Spot>, from: u64, way: Way) -> u64 {
+    let f = spots[from]
+    let best = from
+    let low: u64 = 1000000
+    for i in 0..spots.len() {
+        let s = spots[i]
+        if i == from || s.page != f.page { continue }
+        let (ok, along, across, off) = match way {
+            .Left => (s.x + s.w <= f.x, gap(f.x, f.w, s.x, s.w), gap(f.y, f.h, s.y, s.h), s.y)
+            .Right => (s.x >= f.x + f.w, gap(f.x, f.w, s.x, s.w), gap(f.y, f.h, s.y, s.h), s.y)
+            .Up => (s.y + s.h <= f.y, gap(f.y, f.h, s.y, s.h), gap(f.x, f.w, s.x, s.w), s.x)
+            .Down => (s.y >= f.y + f.h, gap(f.y, f.h, s.y, s.h), gap(f.x, f.w, s.x, s.w), s.x)
+        }
+        let score = across * 1000 + along * 50 + off
+        if ok && score < low { best = i; low = score }
+    }
+    let turns = (way is .Left && f.page > 0) || way is .Right
+    if best != from || !turns { return best }
+    let page = if way is .Left { f.page - 1 } else { f.page + 1 }
+    for i in 0..spots.len() {
+        let s = spots[i]
+        if s.page != page { continue }
+        let score = gap(f.y, f.h, s.y, s.h) * 100 + if way is .Left { 50 - least(s.x + s.w, 50) } else { s.x }
+        if score < low { best = i; low = score }
+    }
+    best
+}
+
+priv fn noise(mut seed: u64, below: u64) -> u64 {
+    seed = seed * 48271 % 2147483647
+    seed / 7 % below
+}
+
+test "nothing overlaps or leaves the page, whatever the sizes" {
+    let seed: u64 = 11
+    for _ in 0..600 {
+        let items: Vec<Item> = []
+        let n = noise(mut seed, 14)
+        for i in 0..n {
+            items.push(Item { kind: .App(i), at: Spot { page: noise(mut seed, 4), x: noise(mut seed, 10), y: noise(mut seed, 6),
+                w: noise(mut seed, 11), h: noise(mut seed, 7) } })
+        }
+        let (cols, rows) = (noise(mut seed, 9) + 1, noise(mut seed, 5) + 1)
+        let first: Option<u64> = if n > 0 { .Some(noise(mut seed, n)) } else { .None }
+        for keep in [true, false] {
+            let out = arrange(items, cols, rows, keep, first)
+            assert out.len() == n
+            for i in 0..n {
+                assert out[i].w >= 1 && out[i].h >= 1 && out[i].x + out[i].w <= cols && out[i].y + out[i].h <= rows
+                for j in 0..i { assert !overlap(out[i], out[j]) }
+            }
+            // Arranging again changes nothing, so a saved layout is stable.
+            let again = [Item { kind: items[i].kind.clone(), at: out[i] } for i in 0..n]
+            assert !keep || arrange(again, cols, rows, true, .None) == out
+        }
+    }
+}
+
+test "every item can be reached with the directions" {
+    let seed: u64 = 5
+    for _ in 0..300 {
+        let n = noise(mut seed, 10) + 1
+        let items: Vec<Item> = [Item { kind: .App(i), at: Spot { page: noise(mut seed, 3), x: noise(mut seed, 5), y: noise(mut seed, 3),
+            w: noise(mut seed, 3) + 1, h: noise(mut seed, 2) + 1 } } for i in 0..n]
+        let spots = arrange(items, 5, 3, true, .None)
+        let seen: Vec<u64> = [0]
+        let at: u64 = 0
+        while at < seen.len() {
+            for way in [Way.Up, Way.Down, Way.Left, Way.Right] {
+                let to = next(spots, seen[at], way)
+                if !seen.contains(to) { seen.push(to) }
+            }
+            at += 1
+        }
+        assert seen.len() == n
+    }
+}
+
+test "the moved item gets its place and the others make way" {
+    let items = starting([])
+    items[2] = Item { kind: .Week, at: Spot { page: 0, x: 0, y: 0, w: 2, h: 2 } }
+    let out = arrange(items, 6, 3, true, .Some(2))
+    assert out[2].y == 0 && out[0].y == 1 && out[1].y == 0 && pages(out) == 1
+}

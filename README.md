@@ -54,17 +54,24 @@ ANDROID_HOME=/path/to/sdk app/shell/build.sh   # makes app/shell/out/bloodycocoo
 
 It is signed with a debug key unless you set `KEYSTORE` and `KEYSTORE_PASS`. It needs Android 9 or later on 64-bit ARM.
 
-BloodyCocoon finds games in one folder per platform and launches them with this repository's players. It has favourites, folders, multi-select, search, sorting, hidden games, a grid with 3 to 9 columns, a carousel, playtime with a weekly graph, details from `gamelist.xml`, cover downloads from libretro, themes, and controller and touch input. It can be the home app.
+BloodyCocoon finds games in one folder per platform and launches them with this repository's players. It has:
 
-It does **not** have dual-screen or external display support, Android widgets, achievements, scraping from other sites, video, music, sound effects, friends lists, quick toggles or a theme store. It has only been tested in an emulator, with stand-ins for the game players, never on a handheld or with a real one.
+- **A home screen you arrange yourself,** with games, consoles, folders, pictures, Android widgets, and widgets for the clock, playtime, recent, last played and random games. Each zoom level keeps its own layout.
+- **Four library layouts:** pages with a choice of rows, a scrolling grid, a carousel and Cover Flow.
+- **Light and dark looks** that follow the device, nine accent colours and themes from a file.
+- **Favourites, folders, multi-select, search, sorting and hidden games.**
+- **Playtime** with a weekly graph, details from `gamelist.xml` and cover downloads from libretro.
+- **Controller and touch input.** It can be the home app.
+
+It does **not** have dual-screen support, achievements, scraping from other sites, video, music, sound effects, friends lists, quick toggles or a theme store. It has only been tested in an emulator, with stand-ins for the game players, never on a handheld or with a real one.
 
 To add a theme, put a file like this in `BloodyCocoon/themes` on the device. Every colour is optional:
 
 ```json
-{ "name": "Sea", "back": "#04222E", "panel": "#0B3A4A", "text": "#F7ECEF", "dim": "#B79AA6", "accent": "#33CCFF", "wallpaper": "sea.png" }
+{ "name": "Sea", "base": "dark", "back": "#0B3A4A", "panel": "#0E4557", "text": "#F7ECEF", "dim": "#9FC0CB", "accent": "#33CCFF", "wallpaper": "sea.png" }
 ```
 
-The Android host code in `app/shell/android/host` and `app/shell/java/org/bloodlang` comes from Blood, under its [MIT licence](app/shell/android/LICENSE-blood).
+The Android host code in `app/shell/android/host` and `app/shell/java/org/bloodlang` comes from Blood, under its [MIT licence](app/shell/android/LICENSE-blood). The text font is [Poppins](app/shell/assets/Poppins-OFL.txt), under the SIL Open Font License. The icons were drawn for this app by [`make.py`](app/shell/icons/make.py).
 
 ## About
 

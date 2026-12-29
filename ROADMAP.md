@@ -7,7 +7,16 @@ app that behaves like Cocoon, since Cocoon's app source isn't public.
 tick a step's own box once all its substeps are ticked. If something is dropped,
 strike it through and say why.
 
-Last updated: 28 December 2026, 19:45
+Last updated: 28 December 2026, 20:19
+
+## Target device: Retroid Pocket Duo, and nothing else
+
+Published specs, to be confirmed on the device itself:
+
+- **Top screen:** 5.5-inch OLED, 1920x1080 (16:9), 120 Hz
+- **Bottom screen:** 4.5-inch OLED, 1280x960 (4:3); most sources say 120 Hz, one says 60 Hz
+- **Chip:** Qualcomm Dragonwing Q-7790 (1x A720 2.6 GHz, 4x A720 2.4 GHz, 3x A520 1.8 GHz), Adreno 722
+- **Memory and system:** 8 GB RAM, 128 GB storage, Android 16, 6,000 mAh battery
 
 ## Part 1: First usable version
 
@@ -68,37 +77,56 @@ Last updated: 28 December 2026, 19:45
 
 ## Part 2: Matching Cocoon's features
 
-- [ ] **9. Library and layout**
+- [x] **9. Look and feel close to Cocoon**
+  - [x] Study Cocoon's public screenshots and note its layout, spacing, type and colours
+  - [x] Light and dark styles close to Cocoon's, with light and dark versions of every screen
+  - [x] Home screen: grid, tiles, tabs and status area
+  - [x] Carousel, game details, menus, search and settings
+  - [x] Selection glow, transitions and a gently animated background
+  - [x] Original icons and artwork, with our own name and nothing copied from Cocoon
+  - [x] Compare each screen side by side with the public screenshots
+  - [x] Measure startup, memory and idle CPU again, and update the benchmarks
+
+- [x] **10. Library and layout**
   - [x] Folders, shortcuts and multi-select
-  - [ ] Saved layout for each zoom level, and Page Mode
+  - [x] Saved layout for each zoom level, and Page Mode
   - [x] Carousel
-  - [ ] Cover Flow
-  - [ ] Cocoon-style widgets
-  - [ ] Native Android widgets
+  - [x] Cover Flow
+  - [x] Cocoon-style widgets: clock, recent, last played, playtime, random game and picture (music player moved to step 14, Picnic to step 12)
+  - [x] Native Android widgets
 
-- [ ] **10. Dual screen and external displays**
-  - [ ] Dual-screen layouts
-  - [ ] Now Playing screen
-  - [ ] Docked and external display layouts
+- [ ] **11. Built for the Retroid Pocket Duo** (next, after the current work)
+  - [ ] Use both screens: games on one, details and controls on the other
+  - [ ] Lay out the top screen for 1920x1080 and the bottom for 1280x960, at readable sizes
+  - [ ] Now Playing on the free screen while a game runs
+  - [ ] Launch each game on the right screen, including dual-screen DS and 3DS emulators
+  - [ ] Built-in buttons, sticks and touch on both screens
+  - [ ] Handle closing the lid, sleep and wake
+  - [ ] Smooth at 120 Hz, dropping to no drawing when nothing moves
+  - [ ] Tune the build for the Duo's processor and Android 16
+  - [ ] Test on an emulator set up with two screens of these sizes
+  - [ ] ~~Docked and external display layouts~~ (dropped: only the Duo's own screens matter)
 
-- [ ] **11. Game info and activity**
+- [ ] **12. Game info and activity**
   - [ ] Screenshots and video
   - [x] Activity log with weekly graph
-  - [ ] Picnic-style screenshot organiser
+  - [ ] Picnic-style screenshot organiser, with its widget
 
-- [ ] **12. Online features** (likely to need your API keys or logins)
+- [ ] **13. Online features** (likely to need your API keys or logins)
   - [x] Cover downloads from libretro (no login needed)
   - [ ] Artwork and details from other sites
   - [ ] HowLongToBeat times
   - [ ] RetroAchievements and Steam achievements
   - [ ] Discord and Steam friends
 
-- [ ] **13. Themes and system controls**
+- [ ] **14. Themes and system controls**
   - [x] Themes from a file, with a wallpaper
   - [ ] Icon, sound and music packs, and a way to browse themes
+  - [ ] Music player widget
   - [ ] Quick toggles for Wi-Fi, Bluetooth and Do Not Disturb
 
-- [ ] **14. Real hardware** (needs a handheld)
-  - [ ] Test on a single-screen device
-  - [ ] Test on a dual-screen device
-  - [ ] Measure real frame rates and battery use
+- [ ] **15. Test on a real Retroid Pocket Duo**
+  - [ ] ~~Test on a single-screen device~~ (dropped: only the Duo matters)
+  - [ ] Confirm screen sizes, refresh rates and button codes
+  - [ ] Launch real games in real emulators on both screens
+  - [ ] Measure real frame rates, startup, memory and battery use

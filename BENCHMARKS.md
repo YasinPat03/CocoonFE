@@ -10,22 +10,24 @@ Both ran in an Android 14 emulator (x86_64, 4 cores, 4 GB, 1920x1080) with the s
 
 | | Cocoon 3.13 | BloodyCocoon | Difference |
 |---|---:|---:|---:|
-| APK size | 218.5 MB | 1.9 MB | 114x smaller |
-| Cold start until the games are visible (median of 6) | 7.87 s | 1.66 s | 4.7x faster |
-| Cold start until Android's first frame (median of 15) | 773 ms | 595 ms | 1.3x faster, noisy |
-| Memory on the home screen (PSS, median of 3) | 159.7 MB | 73.9 MB | 2.2x less |
-| CPU while idle on the home screen (median of 3) | 120% of a core | 0% | |
+| APK size | 218.5 MB | 2.7 MB | 80x smaller |
+| Cold start until the games are visible (median of 6) | 7.87 s | 1.64 s | 4.8x faster |
+| Cold start until Android's first frame (median of 9) | 963 ms | 720 ms | 1.3x faster, noisy |
+| Memory on the home screen (PSS, median of 3) | 159.7 MB | 78.3 MB | 2.0x less |
+| CPU on the home screen while the background moves (median of 3) | 120% of a core | 6% | 20x less |
+| CPU once the device has been left alone for 12 seconds (median of 3) | 120% of a core | 0% | |
 
 What to know before quoting these:
 
-- **The emulator draws in software.** Cocoon's home screen is animated and ours is still, so this makes Cocoon look slower and busier than on a real handheld. Expect smaller gaps there. Nothing here has been measured on real hardware.
+- **The emulator draws in software.** Cocoon's home screen redraws all the time, while ours moves its background ten times a second and stops when nobody touches it. Drawing in software makes Cocoon look slower and busier than on a real handheld. Expect smaller gaps there. Nothing here has been measured on real hardware.
 - **Cocoon ran native code, ours ran translated ARM code.** That counts against ours.
 - **Much of the size is content and features.** Cocoon's APK holds four processor types, music, video, fonts and a Discord library. Ours is 64-bit ARM only.
-- **"Games are visible"** comes from screen recordings: the time from the first change on screen to the coloured game tiles being in place. The range was 6.97-8.66 s for Cocoon and 1.59-1.93 s for ours.
-- **First-frame times varied a lot:** 534-1222 ms for Cocoon and 500-1603 ms for ours. Cocoon's first frame is blank.
+- **"Games are visible"** comes from screen recordings: the time from the first change on screen to the coloured game tiles being in place. The range was 6.97-8.66 s for Cocoon and 1.37-1.80 s for ours.
+- **First-frame times varied a lot:** 695-1493 ms for Cocoon and 666-818 ms for ours. Cocoon's first frame is blank.
+- Our figures and both first-frame times are from after the restyle. Cocoon's other figures are from an earlier session on the same emulator.
 - Cocoon found 20 of the test games and ours 23, because ours also accepts a folder named "Game Boy".
 
-With 3,000 more games, ours took 543 ms to its first frame and used 76 MB (one run).
+With 3,000 more games, before the restyle, ours took 543 ms to its first frame and used 76 MB (one run).
 
 ## Catalogue tools: Python, Ruby and Java against Blood
 

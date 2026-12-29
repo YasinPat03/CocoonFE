@@ -18,7 +18,7 @@ javac -nowarn --release 17 -cp "$jar" -d out/classes $(find java -name '*.java')
 exe d8 --release --min-api 28 --lib "$jar" --output out/dex $(find out/classes -name '*.class')
 
 exe aapt2 compile --dir res -o out/res.zip
-exe aapt2 link -o out/raw.apk -I "$jar" --manifest AndroidManifest.xml -A assets -0 so out/res.zip
+exe aapt2 link -o out/raw.apk -I "$jar" --manifest AndroidManifest.xml -A assets -0 so -0 ttf out/res.zip
 (cd out && cp dex/classes.dex . && jar -uf0M raw.apk classes.dex lib/arm64-v8a/libbloody.so)
 exe zipalign -f -P 16 4 out/raw.apk out/aligned.apk
 

@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -25,6 +27,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -44,7 +47,8 @@ public final class MainActivity extends Activity {
     static { System.loadLibrary("bloody"); }
 
     private static final int BUTTON = 1, STATUS = 2, PICTURE = 3, TYPED = 4, APPS = 5, BACK_AGAIN = 6, FAILED = 7,
-            SWIPE = 8, HOLD = 9, COVER = 10, TOLD = 11, START = 12, PLATFORMS = 13;
+            SWIPE = 8, HOLD = 9, COVER = 10, TOLD = 11, START = 12, PLATFORMS = 13, DRIFT = 14, PICKED = 15, WIDGETS = 16, WIDGET = 17;
+    private static final int PICK = 10;
 
     private static WeakReference<MainActivity> current = new WeakReference<>(null);
 
@@ -52,10 +56,14 @@ public final class MainActivity extends Activity {
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private BloodView view;
     private GestureDetector touch;
+    private Widgets widgets;
     private boolean started;
     private long screenOff, away;
     private Object stay;
     private int stick;
+    private boolean moving, showing;
+    private long restAt;
+    private final Runnable drift = this::drift;
 
     private final BroadcastReceiver watch = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -80,16 +88,23 @@ public final class MainActivity extends Activity {
         view = new BloodView(this);
         view.setId(1);
         view.setKeepScreenOn(false);
-        setContentView(view);
+        widgets = new Widgets(this);
+        FrameLayout both = new FrameLayout(this);
+        both.addView(view);
+        both.addView(widgets.layer);
+        setContentView(both);
         view.requestFocus();
         touch = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
                 if (from != null && Math.abs(to.getX() - from.getX()) > 80 && Math.abs(vx) > Math.abs(vy) * 1.5f) {
                     post(SWIPE, put(new JSONObject(), "by", vx < 0 ? "1" : "-1"));
+                } else if (from != null && Math.abs(to.getY() - from.getY()) > 80 && Math.abs(vy) > Math.abs(vx) * 1.5f) {
+                    post(SWIPE, put(put(new JSONObject(), "by", vy < 0 ? "1" : "-1"), "way", "up"));
                 }
                 return false;
             }
             @Override public void onLongPress(MotionEvent e) {
+                widgets.release();
                 float scale = getResources().getDisplayMetrics().density;
                 post(HOLD, put(put(new JSONObject(), "x", (int) (e.getX() / scale)), "y", (int) (e.getY() / scale)));
             }
@@ -100,6 +115,40 @@ public final class MainActivity extends Activity {
         filter.addAction(Intent.ACTION_POWER_CONNECTED);
         filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
         registerReceiver(watch, filter);
+    }
+
+    /** Moves the background ten times a second, until nobody has touched the device for a while. */
+    private void drift() {
+        view.removeCallbacks(drift);
+        if (!moving || !showing || SystemClock.elapsedRealtime() > restAt) return;
+        send(DRIFT, null);
+        view.postDelayed(drift, 100);
+    }
+
+    private void active() {
+        restAt = SystemClock.elapsedRealtime() + 12000;
+        view.removeCallbacks(drift);
+        view.postDelayed(drift, 100);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        widgets.start();
+    }
+
+    @Override protected void onStop() {
+        widgets.stop();
+        super.onStop();
+    }
+
+    @Override protected void onPause() {
+        showing = false;
+        super.onPause();
+    }
+
+    @Override public void onConfigurationChanged(Configuration to) {
+        super.onConfigurationChanged(to);
+        status(STATUS);
     }
 
     @Override protected void onDestroy() {
@@ -116,6 +165,8 @@ public final class MainActivity extends Activity {
         wake();
         status(started ? BACK_AGAIN : START);
         started = true;
+        showing = true;
+        active();
     }
 
     /** There is nothing behind a home app to go back to, so Back mustn't close it. */
@@ -175,6 +226,7 @@ public final class MainActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         int b = button(e.getKeyCode());
         if (b < 0) return super.dispatchKeyEvent(e);
+        active();
         if (e.getAction() == KeyEvent.ACTION_DOWN && (e.getRepeatCount() == 0 || b < 4)) press(b);
         return true;
     }
@@ -196,6 +248,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        active();
         touch.onTouchEvent(e);
         return super.dispatchTouchEvent(e);
     }
@@ -229,6 +282,8 @@ public final class MainActivity extends Activity {
         put(o, "battery", battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
         put(o, "charging", battery.isCharging());
         put(o, "granted", granted());
+        put(o, "online", getSystemService(ConnectivityManager.class).getActiveNetwork() != null);
+        put(o, "night", (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
         if (code == BACK_AGAIN) put(o, "away", away / 1000);
         if (code == START) {
             unpack();
@@ -273,6 +328,14 @@ public final class MainActivity extends Activity {
                 case "update": a.network.execute(() -> Net.update(a)); break;
                 case "launch": a.runOnUiThread(() -> a.launch(c)); break;
                 case "ask": a.runOnUiThread(() -> a.ask(c)); break;
+                case "pin": a.runOnUiThread(a::pick); break;
+                case "unpin": a.pictures.execute(() -> a.unpin(c.optString("path"))); break;
+                case "providers": a.pictures.execute(a::offer); break;
+                case "widget": a.runOnUiThread(() -> a.added(a.widgets.add(c.optString("of")))); break;
+                case "unwidget": a.runOnUiThread(() -> a.widgets.remove(c.optInt("id"))); break;
+                case "widgets": a.runOnUiThread(() -> a.widgets.place(c.optJSONArray("list"))); break;
+                case "open": a.runOnUiThread(() -> a.open(c.optInt("id"))); break;
+                case "motion": a.runOnUiThread(() -> { a.moving = c.optBoolean("on"); a.active(); }); break;
                 case "grant": a.runOnUiThread(a::grant); break;
                 default: break;
             }
@@ -298,6 +361,54 @@ public final class MainActivity extends Activity {
             } catch (PackageManager.NameNotFoundException e) { /* Not installed. */ }
         }
         post(APPS, found);
+    }
+
+    // Things people put on the home screen
+
+    private void pick() {
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK);
+        } catch (android.content.ActivityNotFoundException e) { tell(TOLD, "This device has no file picker"); }
+    }
+
+    private File pins() { return new File(getFilesDir(), "pins"); }
+
+    /** Keeps a copy, since the original may move or its permission may lapse. */
+    private void pin(Uri from) {
+        File to = new File(pins(), System.currentTimeMillis() + ".img");
+        try (InputStream in = getContentResolver().openInputStream(from)) {
+            if (in == null || !pins().isDirectory() && !pins().mkdirs()) throw new java.io.IOException("open");
+            save(in, to);
+        } catch (java.io.IOException | SecurityException e) { tell(TOLD, "Couldn't read that picture"); return; }
+        if (Pictures.load(to.getPath(), 16) == null) {
+            to.delete();
+            tell(TOLD, "That file isn't a picture");
+        } else post(PICKED, put(new JSONObject(), "path", to.getPath()));
+    }
+
+    /** Deletes a copy made by {@link #pin}, and nothing else. */
+    private void unpin(String path) {
+        File f = new File(path);
+        if (pins().equals(f.getParentFile()) && f.getName().matches("[0-9]+\\.img")) f.delete();
+    }
+
+    private void offer() {
+        try { post(WIDGETS, widgets.offered()); } catch (JSONException e) { throw new IllegalArgumentException(e); }
+    }
+
+    private void added(int id) { if (id != 0) post(WIDGET, put(new JSONObject(), "id", id)); }
+
+    private void open(int id) {
+        android.appwidget.AppWidgetProviderInfo info = widgets.info(id);
+        Intent i = info == null ? null : getPackageManager().getLaunchIntentForPackage(info.provider.getPackageName());
+        if (i == null) tell(TOLD, "This widget's app has no screen to open"); else startActivity(i);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PICK) {
+            if (result == RESULT_OK && data != null && data.getData() != null) { Uri from = data.getData(); pictures.execute(() -> pin(from)); }
+        } else if (request == Widgets.BIND || request == Widgets.SET_UP) added(widgets.answered(request, result == RESULT_OK));
     }
 
     private void grant() {

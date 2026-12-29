@@ -1,7 +1,7 @@
 /// What the app remembers between runs, as one JSON file.
 namespace bloody.store
 
-@derive(Copy, Eq) pub enum Layout { Grid, Row }
+@derive(Copy, Eq) pub enum Layout { Pages, Scroll, Row, Flow }
 @derive(Copy, Eq) pub enum Sort { Name, Recent, Most }
 
 pub struct Folder { pub name: str, pub games: Vec<str> }
@@ -13,9 +13,17 @@ pub struct Running { pub key: str, pub since: u64 }
 
 pub struct Saved {
     pub root: str = ""
-    pub theme: str = "Ember"
-    pub columns: u64 = 5
-    pub layout: Layout = .Grid
+    pub theme: str = ""
+    pub columns: u64 = 6
+    pub layout: Layout = .Pages
+    /// Rows on a page, or 0 for as many as fit.
+    pub rows: u64 = 0
+    /// One of the theme's accent colours, or empty for its own.
+    pub accent: str = ""
+    /// Keeps the background from moving.
+    pub still: bool = false
+    /// The home screen at each zoom level that was changed. The first one is where the others start from.
+    pub boards: Vec<bloody.board.Board> = []
     pub sort: Sort = .Name
     pub favourites: Vec<str> = []
     pub hidden: Vec<str> = []
@@ -106,12 +114,21 @@ priv fn words(xs: Vec<str>) -> cocoon.node.Node { .List([cocoon.node.Node.Text(x
 priv fn count(n: u64) -> cocoon.node.Node { .Int("$n") }
 priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
 
+priv fn place(i: bloody.board.Item) -> cocoon.node.Node {
+    .Map([pair("kind", .Text(i.kind.word())), pair("page", count(i.at.page)), pair("x", count(i.at.x)), pair("y", count(i.at.y)),
+        pair("w", count(i.at.w)), pair("h", count(i.at.h))])
+}
+
 pub fn Saved.write(s: Saved) -> Vec<u8> {
     let out: Vec<cocoon.node.Pair> = [
         pair("root", .Text(s.root.clone())),
         pair("theme", .Text(s.theme.clone())),
         pair("columns", count(s.columns)),
-        pair("layout", .Text(if s.layout is .Row { "row" } else { "grid" })),
+        pair("layout", .Text(match s.layout { .Pages => "pages", .Scroll => "scroll", .Row => "row", .Flow => "flow" })),
+        pair("rows", count(s.rows)),
+        pair("accent", .Text(s.accent.clone())),
+        pair("still", count(if s.still { 1 } else { 0 })),
+        pair("boards", .List([.Map([pair("columns", count(b.columns)), pair("items", .List([place(i) for i in b.items]))]) for b in s.boards])),
         pair("sort", .Text(match s.sort { .Name => "name", .Recent => "recent", .Most => "most" })),
         pair("favourites", words(s.favourites)),
         pair("hidden", words(s.hidden)),
@@ -139,7 +156,20 @@ pub fn read(bytes: [u8]) -> Option<Saved> {
     if n.has("theme") { s.theme = bloody.catalogue.text(n, "theme") }
     let columns = number(n, "columns")
     if columns >= 3 && columns <= 9 { s.columns = columns }
-    if bloody.catalogue.text(n, "layout") == "row" { s.layout = .Row }
+    s.layout = match bloody.catalogue.text(n, "layout") { "row" => .Row, "scroll" => .Scroll, "flow" => .Flow, _ => .Pages }
+    s.accent = bloody.catalogue.text(n, "accent")
+    s.still = number(n, "still") == 1
+    s.rows = std.num.min<u64>(number(n, "rows"), 5)
+    for b in n.items_at("boards") {
+        let board = bloody.board.Board { columns: number(b, "columns"), items: [] }
+        for i in b.items_at("items") {
+            let .Some(kind) = bloody.board.kind_of(bloody.catalogue.text(i, "kind")) else { continue }
+            board.items.push(bloody.board.Item { kind, at: bloody.board.Spot {
+                page: std.num.min<u64>(number(i, "page"), 99), x: std.num.min<u64>(number(i, "x"), 99), y: std.num.min<u64>(number(i, "y"), 99)
+                w: std.num.min<u64>(number(i, "w"), 99), h: std.num.min<u64>(number(i, "h"), 99) } })
+        }
+        if board.columns >= 3 && board.columns <= 9 { s.boards.push(board) }
+    }
     let sort = bloody.catalogue.text(n, "sort")
     if sort == "recent" { s.sort = .Recent }
     if sort == "most" { s.sort = .Most }
@@ -190,6 +220,13 @@ test "a session counts once, without the time the screen was off" {
 test "keeps everything through a write and a read" {
     let s = Saved { root: "/x \"y\"", columns: 7, layout: .Row, sort: .Most, favourites: ["a"], hidden: ["b"] }
     s.folders.push(Folder { name: "RPGs", games: ["a", "c"] })
+    s.still = true
+    s.accent = "Sky"
+    s.boards.push(bloody.board.Board { columns: 4, items: bloody.board.starting(["psp"]) })
+    let more: Vec<bloody.board.Kind> = [.Game("snes/a: b.sfc"), .Folder("RPGs"), .Last, .Random, .Picture("/p/1"), .App(12)]
+    for k in more {
+        s.boards[0].items.push(bloody.board.Item { kind: k.clone(), at: bloody.board.Spot { page: 1, x: 2, y: 3, w: 1, h: 2 } })
+    }
     s.running = .Some(Running { key: "a", since: 86400 * 10 })
     s.finish(86400 * 10 + 60, 0, 0)
     s.choose("gba", "one")
@@ -197,6 +234,6 @@ test "keeps everything through a write and a read" {
     s.running = .Some(Running { key: "z", since: 5 })
     let bytes = s.write()
     let .Some(back) = read(bytes) else { assert false; return }
-    assert back.write() == bytes && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
+    assert back.write() == bytes && back.still && back.accent == "Sky" && back.boards[0].items.len() == 10 && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
     assert read(b"nope") is .None
 }

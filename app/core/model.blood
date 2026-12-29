@@ -41,17 +41,37 @@ pub enum Act {
     Grant
     Unhide
     Random
+    Rows
+    Edit { size: bool }
+    TakeOff
+    AddMenu
+    Add(bloody.board.Kind)
+    AddMarked
+    AskPicture
+    AskWidgets
+    AskWidget(str)
+    Reshuffle
+    Accents
+    Accent(str)
+    Still
+    ResetHome
 }
 
-pub struct Row { pub label: str, pub note: str, pub act: Act }
-pub struct Menu { pub title: str, pub rows: Vec<Row>, pub at: u64 = 0 }
+/// A home screen item being moved or resized, and where it is meanwhile.
+pub struct Edit { pub at: u64, pub size: bool, pub spot: bloody.board.Spot }
+
+pub struct Row { pub label: str, pub note: str, pub act: Act, pub about: str = "" }
+/// A list to choose from. `page` is the open category when this is the settings page.
+pub struct Menu { pub title: str, pub rows: Vec<Row>, pub at: u64 = 0, pub page: Option<u64> = .None }
+
+pub const PAGES: [str; 4] = ["Look", "Layout", "Library", "About"]
 
 /// Work that needs the file system.
 pub enum Want { Scan, Browse(str), Details(u64), Tagged { game: u64, player: u64 }, Themes, Catalogue }
 
 pub struct Details { pub about: str = "", pub maker: str = "", pub genre: str = "", pub released: str = "", pub players: str = "" }
 
-@derive(Eq) pub enum Msg { Tab(u64), Pick(u64), Row(u64), Page(i64), InfoTab(u64), Press(Button), Close }
+@derive(Eq) pub enum Msg { Tab(u64), Pick(u64), Row(u64), Page(i64), Item(u64), Cell { x: u64, y: u64 }, InfoTab(u64), Settings(u64), Press(Button), Close }
 
 pub struct Info { pub game: u64, pub tab: u64 = 0, pub at: u64 = 0, pub details: Details = Details {} }
 
@@ -80,6 +100,9 @@ pub struct Model {
     pub tz: i64 = 0
     pub battery: u64 = 0
     pub charging: bool = false
+    pub online: bool = false
+    /// Whether the device is in dark mode.
+    pub night: bool = false
     pub toast: str = ""
     pub width: f32 = 960.0
     pub height: f32 = 540.0
@@ -88,6 +111,13 @@ pub struct Model {
     pub wants: Vec<Want> = []
     pub dirty: bool = false
     pub seed: u64 = 1
+    /// The home screen item the controller is on.
+    pub focus: u64 = 0
+    pub edit: Option<Edit> = .None
+    /// The random game widget's pick.
+    pub lucky: u64 = 0
+    /// The first row on screen when the grid scrolls.
+    pub top: u64 = 0
 }
 
 priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
@@ -97,8 +127,11 @@ pub fn Model.theme(m: Model) -> u64 {
     for i in 0..m.themes.len() {
         if m.themes[i].name == m.saved.theme { return i }
     }
-    0
+    if m.night { 1 } else { 0 }
 }
+
+/// The theme with the accent colour that was picked.
+pub fn Model.look(m: Model) -> bloody.theme.Theme { m.themes[m.theme()].with(m.saved.accent) }
 
 pub fn Model.name_of(m: Model, s: Section) -> str {
     match s {
@@ -154,7 +187,7 @@ pub fn Model.fill(mut m: Model) {
     match s {
         .Home | .Recent => {
             items = m.recent()
-            if s is .Home { items.truncate(6) }
+            if s is .Home { items.truncate(12) }
         }
         _ => {
             let want = std.text.lower(m.found)
@@ -179,58 +212,237 @@ pub fn Model.fill(mut m: Model) {
     }
     m.items = move items
     m.sel = 0
+    m.settle()
     if held is .Some(key) {
         for i in 0..m.items.len() {
             if m.games[m.items[i]].key == key { m.sel = i }
         }
     }
+    m.settle()
+}
+
+/// Puts the selection and the scroll position back within what there is.
+priv fn Model.settle(mut m: Model) {
+    let (_, spots) = m.board()
+    if m.focus >= spots.len() { m.focus = 0 }
+    if m.on_home() {
+        m.sel = std.num.min<u64>(m.sel, std.num.max<u64>(m.recent_fit(), 1) - 1)
+        return
+    }
+    let g = m.grid()
+    m.top = m.first_line(g)
+}
+
+pub fn Model.on_home(m: Model) -> bool { m.sections[m.section] is .Home }
+
+/// Carousel or Cover Flow: one row, whatever the zoom.
+pub fn Model.single(m: Model) -> bool { !m.on_home() && (m.saved.layout is .Row || m.saved.layout is .Flow) }
+
+/// The home screen at this zoom, with every item in its place.
+pub fn Model.board(m: Model) -> (Vec<bloody.board.Item>, Vec<bloody.board.Spot>) {
+    let g = m.cells(m.saved.rows)
+    let consoles: Vec<str> = []
+    if m.saved.boards.is_empty() {
+        for x in m.sections { if x is .Platform(i) { consoles.push(m.platforms[i].id.clone()) } }
+    }
+    let items = if m.saved.boards.is_empty() { bloody.board.starting(consoles) } else { m.saved.boards[0].items.clone() }
+    let keep = g.cols == if m.saved.boards.is_empty() { bloody.board.COLUMNS } else { m.saved.boards[0].columns }
+    for b in m.saved.boards {
+        if b.columns == g.cols { items = b.items.clone(); keep = true }
+    }
+    let first: Option<u64> = .None
+    if m.edit is .Some(e) && e.at < items.len() {
+        items[e.at] = bloody.board.Item { kind: items[e.at].kind.clone(), at: e.spot }
+        first = .Some(e.at)
+    }
+    let spots = bloody.board.arrange(items, g.cols, g.rows, keep, first)
+    (items, spots)
+}
+
+/// Makes this zoom level's layout its own, ready to change.
+priv fn Model.own_board(mut m: Model) -> u64 {
+    let (items, spots) = m.board()
+    for i in 0..items.len() { items[i] = bloody.board.Item { kind: items[i].kind.clone(), at: spots[i] } }
+    m.dirty = true
+    let columns = m.cells(0).cols
+    let made = bloody.board.Board { columns, items: move items }
+    for i in 0..m.saved.boards.len() {
+        if m.saved.boards[i].columns == columns { m.saved.boards[i] = move made; return i }
+    }
+    m.saved.boards.push(move made)
+    m.saved.boards.len() - 1
+}
+
+/// The item the controller is on, on the home screen.
+pub fn Model.focused(m: Model) -> Option<bloody.board.Kind> {
+    if !m.on_home() { return .None }
+    let (items, _) = m.board()
+    if m.focus < items.len() { .Some(items[m.focus].kind.clone()) } else { .None }
+}
+
+pub fn Model.find_game(m: Model, key: str) -> Option<u64> {
+    for i in 0..m.games.len() { if m.games[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// The game an item of the home screen stands for.
+pub fn Model.game_on(m: Model, k: bloody.board.Kind) -> Option<u64> {
+    match k {
+        .Game(key) => m.find_game(key)
+        .Recent => if m.sel < m.items.len() { .Some(m.items[m.sel]) } else { .None }
+        .Last => if m.items.is_empty() { .None } else { .Some(m.items[0]) }
+        .Random => if m.lucky < m.games.len() { .Some(m.lucky) } else { .None }
+        _ => .None
+    }
+}
+
+/// The game that buttons act on.
+pub fn Model.current(m: Model) -> Option<u64> {
+    if m.focused() is .Some(k) { return m.game_on(k) }
+    if !m.on_home() && m.sel < m.items.len() { .Some(m.items[m.sel]) } else { .None }
+}
+
+/// The size of a home screen item, in dp.
+pub fn Model.extent(m: Model, s: bloody.board.Spot) -> (f32, f32) {
+    let g = m.cells(m.saved.rows)
+    (g.cell * s.w.to_f32() + g.gap * (s.w - 1).to_f32(), g.cell * s.h.to_f32() + g.gap * (s.h - 1).to_f32())
+}
+
+/// Where an item sits on its page, in dp from the top left of the screen.
+pub fn Model.corner(m: Model, s: bloody.board.Spot) -> (f32, f32) {
+    let g = m.cells(m.saved.rows)
+    (g.x + (g.cell + g.gap) * s.x.to_f32(), g.y + (g.cell + g.gap) * s.y.to_f32())
+}
+
+/// The side of a game in the Recently played widget, and how many fit across.
+pub fn recent_size(w: f32, h: f32) -> (f32, u64) {
+    let size = std.num.max<f32>(std.num.min<f32>(h - 44.0, w - 24.0), 24.0)
+    (size, std.num.max<u64>(((w - 24.0 + 10.0) / (size + 10.0)).to_u64(), 1))
+}
+
+priv fn Model.recent_fit(m: Model) -> u64 {
+    let (items, spots) = m.board()
+    for i in 0..items.len() {
+        if items[i].kind is .Recent {
+            let (w, h) = m.extent(spots[i])
+            return std.num.min<u64>(recent_size(w, h).1, m.items.len())
+        }
+    }
+    std.num.min<u64>(1, m.items.len())
+}
+
+/// The page of the home screen on show, and how many there are.
+pub fn Model.home_page(m: Model) -> (u64, u64) {
+    let (_, spots) = m.board()
+    (if m.focus < spots.len() { spots[m.focus].page } else { 0 }, bloody.board.pages(spots))
+}
+
+/// Android widgets on show: ID, then x, y, width and height in dp. None while something covers the home screen.
+pub fn Model.app_widgets(m: Model) -> Vec<(u64, f32, f32, f32, f32)> {
+    let out: Vec<(u64, f32, f32, f32, f32)> = []
+    if !m.on_home() || !m.menus.is_empty() || m.info is .Some(_) || m.edit is .Some(_) || m.games.is_empty() || !m.granted { return out }
+    let (items, spots) = m.board()
+    let (page, _) = m.home_page()
+    for i in 0..items.len() {
+        if spots[i].page != page { continue }
+        if items[i].kind is .App(id) {
+            let (x, y) = m.corner(spots[i])
+            let (w, h) = m.extent(spots[i])
+            out.push((id, x, y, w, h))
+        }
+    }
+    out
+}
+
+/// Every picture on the home screen's current page.
+pub fn Model.home_pictures(m: Model) -> Vec<str> {
+    let out: Vec<str> = []
+    let (items, spots) = m.board()
+    let (page, _) = m.home_page()
+    for i in 0..items.len() {
+        if spots[i].page != page { continue }
+        match items[i].kind {
+            .Picture(path) => out.push(path.clone())
+            .Recent => for n in 0..m.recent_fit() { out.push(m.games[m.items[n]].art.clone()) }
+            .Folder(name) => for f in m.saved.folders {
+                if f.name != name { continue }
+                for n in 0..std.num.min<u64>(f.games.len(), 4) { if m.find_game(f.games[n]) is .Some(g) { out.push(m.games[g].art.clone()) } }
+            }
+            k => if m.game_on(k) is .Some(g) { out.push(m.games[g].art.clone()) }
+        }
+    }
+    out
+}
+
+priv fn Model.shuffle(mut m: Model) {
+    let pool: Vec<u64> = [i for i in 0..m.games.len() if !m.saved.hidden.contains(m.games[i].key)]
+    if pool.is_empty() { return }
+    m.seed = (m.seed * 48271 + m.now % 2147483647) % 2147483647
+    m.lucky = pool[m.seed % pool.len()]
 }
 
 pub fn Model.go(mut m: Model, section: u64) {
     if section >= m.sections.len() || section == m.section { return }
     m.section = section
     m.sel = 0
+    m.top = 0
+    m.edit = .None
     m.items = []
     m.fill()
 }
 
 /// The grid for this screen and zoom. Tiles shrink when a row wouldn't fit.
 pub fn Model.grid(m: Model) -> Grid {
-    let gap: f32 = 12.0
-    let side: f32 = 24.0
-    let top: f32 = 92.0
-    let area = m.height - top - 58.0
-    if m.saved.layout is .Row {
-        let cell = std.num.min<f32>(area * 0.86, m.width * 0.4)
-        return Grid { x: side, y: top + (area - cell) / 2.0, cell, gap: 20.0, cols: 1, rows: 1 }
+    if m.single() {
+        let top = m.head() + 74.0
+        let area = m.height - top - FOOT
+        let cell = std.num.min<f32>(area * 0.84, m.width * 0.4)
+        return Grid { x: (m.width - cell) / 2.0, y: top + (area - cell) / 2.0, cell, gap: 30.0, cols: 1, rows: 1 }
     }
-    let cols = m.saved.columns
-    let cell = (m.width - side * 2.0 - gap * (cols - 1).to_f32()) / cols.to_f32()
-    if cell > area { cell = area }
-    let rows: u64 = std.num.max<u64>(((area + gap) / (cell + gap)).to_u64(), 1)
-    let wide = cell * cols.to_f32() + gap * (cols - 1).to_f32()
-    Grid { x: (m.width - wide) / 2.0, y: top, cell, gap, cols, rows }
+    m.cells(if m.on_home() || m.saved.layout is .Pages { m.saved.rows } else { 0 })
+}
+
+/// The room kept for the dock.
+pub const FOOT: f32 = 80.0
+
+/// The room kept for the pills at the top. A narrow screen has the title on a line of its own.
+pub fn Model.head(m: Model) -> f32 { if m.width < 700.0 { 118.0 } else { 72.0 } }
+
+/// The zoom level's columns with `rows` rows, or about as many as fit for 0.
+priv fn Model.cells(m: Model, rows: u64) -> Grid {
+    let gap: f32 = 20.0
+    let top = m.head()
+    let area = m.height - top - FOOT
+    let cols = std.num.min<u64>(m.saved.columns, std.num.max<u64>((m.width / 100.0).to_u64(), 3))
+    let cell = (m.width - 60.0 - gap * (cols - 1).to_f32()) / cols.to_f32()
+    let n = if rows > 0 { rows } else { std.num.max<u64>(((area + gap) / (cell + gap) + 0.4).to_u64(), 1) }
+    cell = std.num.min<f32>(cell, (area - gap * (n - 1).to_f32()) / n.to_f32())
+    let (wide, tall) = (cell * cols.to_f32() + gap * (cols - 1).to_f32(), cell * n.to_f32() + gap * (n - 1).to_f32())
+    Grid { x: (m.width - wide) / 2.0, y: top + if n < 5 && m.width > m.height { (area - tall) / 2.0 } else { 0.0 }, cell, gap, cols, rows: n }
 }
 
 /// The items on screen, first and one past the last.
 pub fn Model.shown(m: Model) -> (u64, u64) {
     let n = m.items.len()
-    if m.sections[m.section] is .Home { return (0, n) }
-    if m.saved.layout is .Row {
-        let first = if m.sel > 2 { m.sel - 2 } else { 0 }
-        return (first, std.num.min<u64>(m.sel + 5, n))
-    }
+    if m.single() { return (if m.sel > 4 { m.sel - 4 } else { 0 }, std.num.min<u64>(m.sel + 5, n)) }
     let g = m.grid()
-    let each = g.cols * g.rows
-    let first = m.sel / each * each
-    (first, std.num.min<u64>(first + each, n))
+    let first = if m.saved.layout is .Scroll && !m.on_home() { m.first_line(g) * g.cols } else { m.sel / (g.cols * g.rows) * (g.cols * g.rows) }
+    (first, std.num.min<u64>(first + g.cols * g.rows, n))
 }
 
+/// The page on show, and how many there are.
 pub fn Model.pages(m: Model) -> (u64, u64) {
+    if m.on_home() { return m.home_page() }
     let g = m.grid()
     let each = g.cols * g.rows
-    if m.items.is_empty() || m.saved.layout is .Row || m.sections[m.section] is .Home { return (0, 1) }
+    if m.items.is_empty() || !(m.saved.layout is .Pages) { return (0, 1) }
     (m.sel / each, (m.items.len() + each - 1) / each)
+}
+
+/// The top row of a scrolling grid: where it was, unless that hides the selection.
+priv fn Model.first_line(m: Model, g: Grid) -> u64 {
+    let line = m.sel / g.cols
+    if line < m.top { line } else if line >= m.top + g.rows { line + 1 - g.rows } else { m.top }
 }
 
 /// The player that opens a game: the one picked for it, for its platform, the first installed, then the first.
@@ -304,31 +516,198 @@ priv fn Model.game_menu(mut m: Model, game: u64) {
         row("Player", who, .Players(game)),
         row("Hide", "", .Hide(game)),
     ]
+    if !m.on_home() { rows.push(row("Put on the home screen", "", .Add(.Game(g.key.clone())))) }
     m.show_menu(title, move rows)
 }
 
-priv fn Model.settings_menu(mut m: Model) {
+/// What can be done with the home screen item under the controller.
+priv fn Model.item_menu(mut m: Model) {
+    let .Some(k) = m.focused() else { return }
+    let rows: Vec<Row> = []
+    if m.game_on(k) is .Some(g) {
+        rows.push(row("Play ${m.games[g].title}", "", .Play(g)))
+        rows.push(row("Game info", "", .Open(g)))
+    }
+    if k is .Random { rows.push(row("Pick another game", "", .Reshuffle)) }
+    rows.push(row("Move", "", .Edit { size: false }))
+    rows.push(row("Resize", "", .Edit { size: true }))
+    rows.push(row("Take off the home screen", "", .TakeOff))
+    m.show_menu(m.label(k), move rows)
+}
+
+pub fn Model.console(m: Model, id: str) -> Option<u64> {
+    for i in 0..m.platforms.len() { if m.platforms[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Model.label(m: Model, k: bloody.board.Kind) -> str {
+    match k {
+        .Game(key) => if m.find_game(key) is .Some(g) { m.games[g].title.clone() } else { "Missing game" }
+        .Folder(name) => name.clone()
+        .Console(id) => if m.console(id) is .Some(p) { m.platforms[p].name.clone() } else { id.clone() }
+        .Clock => "Clock", .Recent => "Recently played", .Last => "Last played", .Week => "Playtime"
+        .Random => "Random game", .Picture(_) => "Picture", .App(_) => "Android widget"
+    }
+}
+
+priv fn Model.add_menu(mut m: Model) {
+    let (items, _) = m.board()
+    let rows: Vec<Row> = []
+    let kinds: Vec<bloody.board.Kind> = [.Clock, .Recent, .Last, .Week, .Random]
+    for k in kinds {
+        let there = false
+        for i in items { if i.kind == k { there = true } }
+        if !there { rows.push(row(m.label(k), "", .Add(k.clone()))) }
+    }
+    rows.push(row("Picture", "Choose a file", .AskPicture))
+    rows.push(row("Android widget", "From your apps", .AskWidgets))
+    for f in m.saved.folders { rows.push(row(f.name, "Folder", .Add(.Folder(f.name.clone())))) }
+    for x in m.sections {
+        let .Platform(p) = x else { continue }
+        let k: bloody.board.Kind = .Console(m.platforms[p].id.clone())
+        let there = false
+        for i in items { if i.kind == k { there = true } }
+        if !there { rows.push(row(m.platforms[p].name, "Console", .Add(move k))) }
+    }
+    m.show_menu("Add to the home screen", move rows)
+}
+
+/// Adds to every zoom level's layout, in the first gap from the current page on.
+pub fn Model.add(mut m: Model, kind: bloody.board.Kind, w: u64, h: u64) -> bool {
+    let own = m.own_board()
+    for i in m.saved.boards[own].items { if i.kind == kind { return false } }
+    let (page, _) = m.home_page()
+    for b in 0..m.saved.boards.len() {
+        let at = bloody.board.Spot { page: if b == own { page } else { 0 }, x: 0, y: 0, w, h }
+        m.saved.boards[b].items.push(bloody.board.Item { kind: kind.clone(), at })
+    }
+    // Settles the newcomer's place now, so that it doesn't wander.
+    let _ = m.own_board()
+    true
+}
+
+/// Adds an item at its usual size, says so, and goes to it when the home screen is showing.
+pub fn Model.place(mut m: Model, kind: bloody.board.Kind) {
+    let w: u64 = match kind { .Clock | .Week | .Picture(_) | .App(_) => 2, .Recent => 4, _ => 1 }
+    let h: u64 = match kind { .Week | .Picture(_) => 2, _ => 1 }
+    let added = m.add(kind, w, h)
+    m.toast = if added { "Added to the home screen" } else { "Already on the home screen" }
+    let (items, _) = m.board()
+    for i in 0..items.len() { if items[i].kind == kind { m.focus = i } }
+    m.settle()
+}
+
+/// Takes an item off every zoom level's layout.
+pub fn Model.take_off(mut m: Model, kind: bloody.board.Kind) {
+    let _ = m.own_board()
+    for b in 0..m.saved.boards.len() { m.saved.boards[b].items.retain { i => i.kind != kind } }
+    match kind {
+        .App(id) => m.out.push(.Map([pair("do", .Text("unwidget")), pair("id", .Int("$id"))]))
+        .Picture(path) => m.out.push(.Map([pair("do", .Text("unpin")), pair("path", .Text(path.clone()))]))
+        _ => {}
+    }
+    m.dirty = true
+    m.settle()
+}
+
+priv fn Model.finish_edit(mut m: Model) {
+    let _ = m.own_board()
+    m.edit = .None
+    m.settle()
+}
+
+/// Moves or resizes the item being edited by one cell.
+priv fn Model.nudge(mut m: Model, way: bloody.board.Way) {
+    let .Some(e) = m.edit else { return }
+    let g = m.grid()
+    let (_, now) = m.board()
+    if e.at >= now.len() { m.edit = .None; return }
+    let pages = bloody.board.pages(now)
+    // Turning the screen may have moved it.
+    let (s, at, size) = (now[e.at], e.at, e.size)
+    let to = s
+    if size {
+        to = bloody.board.Spot { page: s.page, x: s.x, y: s.y
+            w: match way { .Right => if s.x + s.w < g.cols { s.w + 1 } else { s.w }, .Left => std.num.max<u64>(s.w, 2) - 1, _ => s.w }
+            h: match way { .Down => if s.y + s.h < g.rows { s.h + 1 } else { s.h }, .Up => std.num.max<u64>(s.h, 2) - 1, _ => s.h } }
+    } else {
+        let (page, x, y) = (s.page, s.x, s.y)
+        match way {
+            .Up => if y > 0 { y -= 1 }
+            .Down => if y + s.h < g.rows { y += 1 }
+            .Left => if x > 0 { x -= 1 } else if page > 0 { page -= 1; x = g.cols - s.w }
+            .Right => if x + s.w < g.cols { x += 1 } else if page < pages { page += 1; x = 0 }
+        }
+        to = bloody.board.Spot { page, x, y, w: s.w, h: s.h }
+    }
+    m.edit = .Some(Edit { at, size, spot: to })
+    // Pages close up when one empties, so the item may be on an earlier page than asked for.
+    let (_, spots) = m.board()
+    m.edit = .Some(Edit { at, size, spot: spots[at] })
+}
+
+/// The Start menu.
+priv fn Model.start_menu(mut m: Model) {
     let rows: Vec<Row> = []
     if !m.marked.is_empty() {
         rows.push(row("Add ${m.marked.len()} marked to a folder", "", .MarkedFolders))
         rows.push(row("Add marked to favourites", "", .MarkedFavourite))
+        rows.push(row("Put marked on the home screen", "", .AddMarked))
         rows.push(row("Hide marked", "", .MarkedHide))
         rows.push(row("Clear marks", "", .Unmark))
     }
     rows.push(row("Search", m.found, .Search))
-    if m.sections[m.section] is .Folder(f) { rows.push(row("Delete this folder", "Games stay", .DropFolder(f))) }
-    rows.push(row("Theme", m.saved.theme, .Themes))
-    rows.push(row("Bigger tiles", "${m.saved.columns} columns", .Zoom(-1)))
-    rows.push(row("Smaller tiles", "", .Zoom(1)))
-    rows.push(row("Layout", if m.saved.layout is .Row { "Carousel" } else { "Pages" }, .Layout))
-    rows.push(row("Sort by", match m.saved.sort { .Name => "Name", .Recent => "Last played", .Most => "Most played" }, .Sort))
+    if m.on_home() {
+        rows.push(row("Add to the home screen", "", .AddMenu))
+        rows.push(row("Move this item", "", .Edit { size: false }))
+        rows.push(row("Resize this item", "", .Edit { size: true }))
+        if !m.saved.boards.is_empty() { rows.push(row("Reset this layout", "${m.cells(0).cols} columns", .ResetHome)) }
+    } else { rows.push(row("Sort by", m.sort_name(), .Sort)) }
+    if m.sections[m.section] is .Folder(f) {
+        rows.push(row("Put this folder on the home screen", "", .Add(.Folder(m.saved.folders[f].name.clone()))))
+        rows.push(row("Delete this folder", "Games stay", .DropFolder(f)))
+    }
+    if m.sections[m.section] is .Platform(p) { rows.push(row("Put this console on the home screen", "", .Add(.Console(m.platforms[p].id.clone())))) }
     rows.push(row("Random game", "", .Random))
-    rows.push(row("ROM folder", m.saved.root, .Browse(m.saved.root.clone())))
-    rows.push(row("Scan again", "${m.games.len()} games", .Rescan))
-    rows.push(row("Download missing covers", "thumbnails.libretro.com", .Covers))
-    rows.push(row("Update platforms", "", .Update))
-    if !m.saved.hidden.is_empty() { rows.push(row("Unhide all games", "${m.saved.hidden.len()}", .Unhide)) }
+    rows.push(row("Settings", "", .Settings))
     m.show_menu("Menu", move rows)
+}
+
+priv fn Model.sort_name(m: Model) -> str { match m.saved.sort { .Name => "Name", .Recent => "Last played", .Most => "Most played" } }
+
+/// One category of the settings page.
+priv fn Model.settings_page(m: Model, page: u64) -> Menu {
+    let rows: Vec<Row> = []
+    if page == 0 {
+        rows.push(set("Theme", "Light, dark and your own", if m.saved.theme.is_empty() { "Match the device" } else { m.saved.theme }, .Themes))
+        rows.push(set("Accent colour", "For the selection and buttons", if m.saved.accent.is_empty() { "From the theme" } else { m.saved.accent }, .Accents))
+        rows.push(set("Moving background", "Rests when you put the device down", if m.saved.still { "Off" } else { "On" }, .Still))
+    } else if page == 1 {
+        rows.push(set("Bigger tiles", "Each size keeps its own home screen", "${m.cells(0).cols} columns", .Zoom(-1)))
+        rows.push(set("Smaller tiles", "Fits more on the screen", "", .Zoom(1)))
+        rows.push(set("Rows on a page", "For the home screen and pages of games", if m.saved.rows == 0 { "Automatic" } else { "${m.saved.rows}" }, .Rows))
+        rows.push(set("Library layout", "How games are laid out", match m.saved.layout { .Pages => "Pages", .Scroll => "Scrolling", .Row => "Carousel", .Flow => "Cover Flow" }, .Layout))
+        rows.push(set("Sort by", "The order of games", m.sort_name(), .Sort))
+    } else if page == 2 {
+        rows.push(set("ROM folder", if m.saved.root.is_empty() { "Not chosen yet" } else { m.saved.root }, "", .Browse(m.saved.root.clone())))
+        rows.push(set("Scan again", "Looks for new games", "${m.games.len()} games", .Rescan))
+        rows.push(set("Download missing covers", "From thumbnails.libretro.com", "", .Covers))
+        rows.push(set("Update platforms", "Gets the newest list of consoles and players", "", .Update))
+        if !m.saved.hidden.is_empty() { rows.push(set("Unhide all games", "Brings back every hidden game", "${m.saved.hidden.len()}", .Unhide)) }
+    } else {
+        rows.push(set("BloodyCocoon", "An independent app, written in Blood", "", .Nothing))
+        rows.push(set("Not made by the Cocoon team", "Inspired by Cocoon Shell. Uses its public list of consoles", "", .Nothing))
+    }
+    Menu { title: "Settings", rows: move rows, page: .Some(page) }
+}
+
+priv fn set(label: str, about: str, note: str, move act: Act) -> Row { Row { label: label.clone(), note: note.clone(), act: move act, about: about.clone() } }
+
+/// Opens a category of the settings page that is showing.
+priv fn Model.turn(mut m: Model, page: u64) {
+    if m.menus.is_empty() { return }
+    let top = m.menus.len() - 1
+    if m.menus[top].page is .Some(_) && page < PAGES.len() { m.menus[top] = m.settings_page(page) }
 }
 
 /// The folders under `path`, once the file system has been read.
@@ -426,7 +805,11 @@ pub fn Model.act(mut m: Model, act: Act) {
         .Done => m.menus.clear()
         .Unmark => { m.marked.clear(); m.menus.clear() }
         .DropFolder(f) => {
-            if f < m.saved.folders.len() { let _ = try m.saved.folders.remove(f) }
+            if f < m.saved.folders.len() {
+                let gone: bloody.board.Kind = .Folder(m.saved.folders[f].name.clone())
+                for b in 0..m.saved.boards.len() { m.saved.boards[b].items.retain { i => i.kind != gone } }
+                let _ = try m.saved.folders.remove(f)
+            }
             m.menus.clear()
             m.section = 0
             m.dirty = true
@@ -455,17 +838,19 @@ pub fn Model.act(mut m: Model, act: Act) {
                 row("Only this game", "", .Done), row("The whole platform", id, .Choose { of: std.text.show(id), player: player.clone() }),
             ])
         }
-        .Settings => m.settings_menu()
+        .Settings => m.menus.push(m.settings_page(0))
         .Themes => m.wants.push(.Themes)
         .Theme(name) => { m.saved.theme = name.clone(); m.dirty = true }
         .Zoom(by) => {
-            let to = m.saved.columns.to_i64() + by
-            if to >= 3 && to <= 9 { m.saved.columns = to.to_u64(); m.dirty = true }
+            // A narrow screen may show fewer columns than were asked for.
+            let to = m.cells(0).cols.to_i64() + by
+            if to >= 3 && to <= 9 { m.saved.columns = to.to_u64(); m.dirty = true; m.settle() }
             m.relabel()
         }
         .Layout => {
-            m.saved.layout = if m.saved.layout is .Row { .Grid } else { .Row }
+            m.saved.layout = match m.saved.layout { .Pages => .Scroll, .Scroll => .Row, .Row => .Flow, .Flow => .Pages }
             m.dirty = true
+            m.settle()
             m.relabel()
         }
         .Sort => {
@@ -490,20 +875,62 @@ pub fn Model.act(mut m: Model, act: Act) {
         .Unhide => { m.saved.hidden.clear(); m.dirty = true; m.menus.clear(); m.refresh() }
         .Random => {
             m.menus.clear()
-            let pool: Vec<u64> = [i for i in 0..m.games.len() if !m.saved.hidden.contains(m.games[i].key)]
-            if pool.is_empty() { return }
-            m.seed = (m.seed * 48271 + m.now % 2147483647) % 2147483647
-            m.act(.Open(pool[m.seed % pool.len()]))
+            m.shuffle()
+            if m.lucky < m.games.len() { let g = m.lucky; m.act(.Open(g)) }
+        }
+        .Accents => {
+            let rows: Vec<Row> = [row("From the theme", "", .Accent(""))]
+            for a in bloody.theme.ACCENTS { rows.push(row(a.0, "", .Accent(a.0.clone()))) }
+            m.show_menu("Accent colour", move rows)
+        }
+        .Accent(name) => { m.saved.accent = name.clone(); m.dirty = true }
+        .Still => { m.saved.still = !m.saved.still; m.dirty = true; m.relabel() }
+        .Reshuffle => { m.menus.clear(); m.shuffle() }
+        .Rows => {
+            m.saved.rows = (m.saved.rows + 1) % 6
+            m.dirty = true
+            m.settle()
+            m.relabel()
+        }
+        .Edit { size: resize } => {
+            m.menus.clear()
+            let (_, spots) = m.board()
+            if m.focus < spots.len() { m.edit = .Some(Edit { at: m.focus, size: resize, spot: spots[m.focus] }) }
+        }
+        .TakeOff => {
+            m.menus.clear()
+            if m.focused() is .Some(k) { m.take_off(k) }
+        }
+        .AddMenu => m.add_menu()
+        .Add(kind) => { m.menus.clear(); m.place(kind) }
+        .AddMarked => {
+            for k in m.marked.clone() { let _ = m.add(.Game(k.clone()), 1, 1) }
+            m.done_marked()
+        }
+        .AskPicture => { m.menus.clear(); m.simple("pin") }
+        .AskWidgets => { m.menus.clear(); m.simple("providers") }
+        .AskWidget(of) => { m.menus.clear(); m.out.push(.Map([pair("do", .Text("widget")), pair("of", .Text(of.clone()))])) }
+        .ResetHome => {
+            m.menus.clear()
+            let own = m.cells(0).cols
+            // The first layout is the one the others start from, so resetting that one clears its changes for good.
+            m.saved.boards.retain { b => b.columns != own }
+            m.dirty = true
+            m.settle()
         }
     }
 }
 
-/// Shows a menu's new values without losing the place in it.
+/// Shows a menu's new values without losing the place in it. Settings under an open list are brought up to date too.
 priv fn Model.relabel(mut m: Model) {
-    let at = if m.menus.is_empty() { return } else { m.menus[m.menus.len() - 1].at }
-    let _ = try m.menus.pop()
-    m.settings_menu()
-    m.menus[m.menus.len() - 1].at = at
+    if m.menus.is_empty() { return }
+    let top = m.menus.len() - 1
+    let at = m.menus[top].at
+    if m.menus[top].page is .Some(p) { m.menus[top] = m.settings_page(p) } else {
+        let _ = try m.menus.pop()
+        m.start_menu()
+    }
+    m.menus[m.menus.len() - 1].at = std.num.min<u64>(at, m.menus[m.menus.len() - 1].rows.len() - 1)
 }
 
 priv fn Model.add_marked(mut m: Model, f: u64) {
@@ -533,8 +960,15 @@ pub fn Model.typed(mut m: Model, tag: str, value: str) {
     }
     if v.is_empty() { return }
     let games: Vec<str> = if tag == "marked" { m.marked.clone() } else if tag.starts_with("folder:") { [std.text.show(tag[7..])] } else { return }
-    m.saved.folders.push(bloody.store.Folder { name: v.clone(), games: move games })
-    m.toast = "Made $v"
+    let old: Option<u64> = .None
+    for i in 0..m.saved.folders.len() { if m.saved.folders[i].name == v { old = .Some(i) } }
+    if old is .Some(i) {
+        for k in games { if !m.saved.folders[i].games.contains(k) { m.saved.folders[i].games.push(k.clone()) } }
+        m.toast = "Added to $v"
+    } else {
+        m.saved.folders.push(bloody.store.Folder { name: v.clone(), games: move games })
+        m.toast = "Made $v"
+    }
     m.marked.clear()
     m.menus.clear()
     m.dirty = true
@@ -550,7 +984,7 @@ pub fn Model.info_act(m: Model, i: u64) -> Act {
 }
 
 pub fn Model.busy(m: Model) -> bool {
-    !m.menus.is_empty() || m.info is .Some(_) || !m.marked.is_empty() || m.section != 0
+    !m.menus.is_empty() || m.info is .Some(_) || !m.marked.is_empty() || m.section != 0 || m.edit is .Some(_)
 }
 
 pub fn Model.press(mut m: Model, b: Button) {
@@ -562,7 +996,12 @@ pub fn Model.press(mut m: Model, b: Button) {
             .Up => m.menus[top].at = (m.menus[top].at + n - 1) % n
             .Down => m.menus[top].at = (m.menus[top].at + 1) % n
             .Accept => { let act = m.menus[top].rows[m.menus[top].at].act.clone(); m.act(act) }
-            .Back | .Menu => { let _ = try m.menus.pop() }
+            .Back | .Menu => {
+                let _ = try m.menus.pop()
+                if !m.menus.is_empty() && m.menus[m.menus.len() - 1].page is .Some(_) { m.relabel() }
+            }
+            .Left | .Prev => if m.menus[top].page is .Some(p) { m.turn((p + PAGES.len() - 1) % PAGES.len()) }
+            .Right | .Next => if m.menus[top].page is .Some(p) { m.turn((p + 1) % PAGES.len()) }
             _ => {}
         }
         return
@@ -580,26 +1019,73 @@ pub fn Model.press(mut m: Model, b: Button) {
         }
         return
     }
+    if m.edit is .Some(_) {
+        match b {
+            .Up => m.nudge(.Up), .Down => m.nudge(.Down), .Left => m.nudge(.Left), .Right => m.nudge(.Right)
+            .Accept | .Menu => m.finish_edit()
+            .Back => m.edit = .None
+            _ => {}
+        }
+        return
+    }
+    match b {
+        .Accept if !m.granted => { m.act(.Grant); return }
+        .Accept if m.games.is_empty() => { let root = m.saved.root.clone(); m.act(.Browse(root)); return }
+        .Info => { if m.current() is .Some(game) { m.act(.Open(game)) }; return }
+        .Menu => { m.start_menu(); return }
+        .Search => { m.act(.Search); return }
+        .Prev => { let to = (m.section + m.sections.len() - 1) % m.sections.len(); m.go(to); return }
+        .Next => { let to = (m.section + 1) % m.sections.len(); m.go(to); return }
+        .Back => { if !m.marked.is_empty() { m.marked.clear() } else { m.go(0) }; return }
+        _ => {}
+    }
+    if m.on_home() { m.press_home(b); return }
     let n = m.items.len()
-    let g = m.grid()
-    let step: u64 = if m.saved.layout is .Row || m.sections[m.section] is .Home { 1 } else { g.cols }
+    let step: u64 = m.grid().cols
     match b {
         .Left => if m.sel > 0 { m.sel -= 1 }
         .Right => if m.sel + 1 < n { m.sel += 1 }
         .Up => if m.sel >= step { m.sel -= step }
         .Down => if m.sel + step < n { m.sel += step } else if n > 0 && m.sel / step < (n - 1) / step { m.sel = n - 1 }
-        .Accept => {
-            if !m.granted { m.act(.Grant) }
-            else if m.games.is_empty() { let root = m.saved.root.clone(); m.act(.Browse(root)) }
-            else if m.sel < n { let game = m.items[m.sel]; if m.marked.is_empty() { m.play(game) } else { m.mark(m.sel) } }
-        }
-        .Info => if m.sel < n { let game = m.items[m.sel]; m.act(.Open(game)) }
+        .Accept => if m.current() is .Some(game) { if m.marked.is_empty() { m.play(game) } else { m.mark(m.sel) } }
         .Mark => m.mark(m.sel)
-        .Menu => m.settings_menu()
-        .Search => m.act(.Search)
-        .Prev => { let to = (m.section + m.sections.len() - 1) % m.sections.len(); m.go(to) }
-        .Next => { let to = (m.section + 1) % m.sections.len(); m.go(to) }
-        .Back => if !m.marked.is_empty() { m.marked.clear() } else { m.go(0) }
+        _ => {}
+    }
+    m.settle()
+}
+
+priv fn Model.press_home(mut m: Model, b: Button) {
+    let .Some(k) = m.focused() else { return }
+    let way: bloody.board.Way = match b {
+        .Accept => { m.use_item(k); return }
+        .Mark => { m.item_menu(); return }
+        .Up => .Up, .Down => .Down, .Left => .Left, .Right => .Right
+        _ => return
+    }
+    // Left and Right go through the games of the Recently played widget before leaving it.
+    if k is .Recent && way is .Left && m.sel > 0 { m.sel -= 1; return }
+    if k is .Recent && way is .Right && m.sel + 1 < m.recent_fit() { m.sel += 1; return }
+    let (_, spots) = m.board()
+    m.focus = bloody.board.next(spots, m.focus, way)
+}
+
+/// What pressing A on a home screen item does.
+priv fn Model.use_item(mut m: Model, k: bloody.board.Kind) {
+    if m.game_on(k) is .Some(game) { m.play(game); return }
+    match k {
+        .Folder(name) => for i in 0..m.sections.len() {
+            if m.sections[i] is .Folder(f) && m.saved.folders[f].name == name { m.go(i); return }
+        }
+        .Console(id) => {
+            for i in 0..m.sections.len() {
+                if m.sections[i] is .Platform(p) && m.platforms[p].id == id { m.go(i); return }
+            }
+            m.toast = "No games for this console"
+        }
+        .Week => for i in 0..m.sections.len() { if m.sections[i] is .Recent { m.go(i); return } }
+        .Game(_) => m.toast = "This game isn't in your library any more"
+        .App(id) => m.out.push(.Map([pair("do", .Text("open")), pair("id", .Int("$id"))]))
+        _ => {}
     }
 }
 
@@ -617,12 +1103,21 @@ priv fn Model.mark(mut m: Model, at: u64) {
 
 pub fn Model.page(mut m: Model, by: i64) {
     if !m.menus.is_empty() || m.info is .Some(_) { return }
+    if m.on_home() {
+        if m.edit is .Some(_) { return }
+        let (_, spots) = m.board()
+        let (page, _) = m.home_page()
+        let to = page.to_i64() + by
+        for i in 0..spots.len() { if spots[i].page.to_i64() == to { m.focus = i; return } }
+        return
+    }
     let g = m.grid()
-    let step: i64 = if m.saved.layout is .Row || m.sections[m.section] is .Home { 1 } else { (g.cols * g.rows).to_i64() }
+    let step: i64 = if m.single() { 1 } else { (g.cols * g.rows).to_i64() }
     let to = m.sel.to_i64() + by * step
     if to < 0 || m.items.is_empty() { return }
     let last = m.items.len() - 1
     if to.to_u64() <= last { m.sel = to.to_u64() } else if m.sel.to_i64() / step < last.to_i64() / step { m.sel = last }
+    m.settle()
 }
 
 pub fn Model.on(mut m: Model, msg: Msg) {
@@ -632,9 +1127,33 @@ pub fn Model.on(mut m: Model, msg: Msg) {
         .Close => m.press(.Back)
         .Tab(i) => m.go(i)
         // The first tap selects a game and the second plays it.
-        .Pick(i) => if i < m.items.len() {
-            if !m.marked.is_empty() { m.sel = i; m.mark(i) } else if m.sel == i { m.press(.Accept) } else { m.sel = i }
+        .Pick(i) => if i < m.items.len() && m.edit is .None {
+            let again = m.sel == i
+            if m.on_home() {
+                let (items, _) = m.board()
+                for n in 0..items.len() {
+                    if items[n].kind is .Recent { again = again && m.focus == n; m.focus = n; break }
+                }
+            }
+            m.sel = i
+            if !m.marked.is_empty() { m.mark(i) } else if again { m.press(.Accept) }
         }
+        .Item(i) => if m.on_home() && m.edit is .None { if m.focus == i { m.press(.Accept) } else { m.focus = i; m.toast = "" } }
+        .Cell { x, y } => if m.edit is .Some(e) {
+            let (_, now) = m.board()
+            if e.at >= now.len() { m.edit = .None; return }
+            let (s, at, size) = (now[e.at], e.at, e.size)
+            let g = m.grid()
+            let cx: u64 = x
+            let cy: u64 = y
+            let to = if size {
+                bloody.board.Spot { page: s.page, x: s.x, y: s.y, w: (if cx >= s.x { cx - s.x + 1 } else { s.w }), h: (if cy >= s.y { cy - s.y + 1 } else { s.h }) }
+            } else {
+                bloody.board.Spot { page: s.page, x: std.num.min<u64>(cx, g.cols - s.w), y: std.num.min<u64>(cy, g.rows - s.h), w: s.w, h: s.h }
+            }
+            m.edit = .Some(Edit { at, size, spot: to })
+        }
+        .Settings(page) => m.turn(page)
         .Row(i) => if !m.menus.is_empty() {
             let top = m.menus.len() - 1
             if i < m.menus[top].rows.len() { m.menus[top].at = i; m.press(.Accept) }
@@ -648,9 +1167,20 @@ pub fn Model.on(mut m: Model, msg: Msg) {
 
 /// A long press at a point on the grid opens that game's menu.
 pub fn Model.hold(mut m: Model, x: f32, y: f32) {
-    if !m.menus.is_empty() || m.info is .Some(_) || m.items.is_empty() { return }
-    if !(m.sections[m.section] is .Home) && !(m.saved.layout is .Row) {
-        let g = m.grid()
+    if !m.menus.is_empty() || m.info is .Some(_) || m.edit is .Some(_) || m.games.is_empty() || !m.granted { return }
+    let g = m.grid()
+    if m.on_home() {
+        let (_, spots) = m.board()
+        let (page, _) = m.home_page()
+        for i in 0..spots.len() {
+            let (left, top) = m.corner(spots[i])
+            let (w, h) = m.extent(spots[i])
+            if spots[i].page == page && x >= left && y >= top && x < left + w && y < top + h { m.focus = i; m.item_menu(); return }
+        }
+        return
+    }
+    if m.items.is_empty() { return }
+    if !m.single() {
         if x < g.x || y < g.y { return }
         let col = ((x - g.x) / (g.cell + g.gap)).to_u64()
         let line = ((y - g.y) / (g.cell + g.gap)).to_u64()
@@ -661,4 +1191,9 @@ pub fn Model.hold(mut m: Model, x: f32, y: f32) {
     }
     let game = m.items[m.sel]
     m.game_menu(game)
+}
+
+/// An app's widgets the person can choose from: component and name.
+pub fn Model.offered(mut m: Model, list: Vec<(str, str)>) {
+    m.show_menu("Android widget", [row(x.1, "", .AskWidget(x.0.clone())) for x in list])
 }

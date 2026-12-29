@@ -28,6 +28,10 @@ const COVER: i32 = 10
 const TOLD: i32 = 11
 const START: i32 = 12
 const PLATFORMS: i32 = 13
+const DRIFT: i32 = 14
+const PICKED: i32 = 15
+const WIDGETS: i32 = 16
+const WIDGET: i32 = 17
 
 /// Pictures kept on the GPU. The host holds 16 MiB in all.
 const PICTURES: u64 = 44
@@ -40,6 +44,11 @@ struct Live {
     home: str = ""
     asked: Vec<str> = []
     frame: u64 = 0
+    fonts: bool = false
+    /// Whether the Activity was told to move the background.
+    moving: bool = false
+    /// Where the Activity last put other apps' widgets.
+    placed: str = ""
 }
 
 @export("blood_android_open")
@@ -69,6 +78,13 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, sti
         // The status post comes once a minute, too coarse to time a session with.
         if live.app.m.now > 0 { live.app.m.now = (std.time.wall_ns() / 1000000000).to_u64() }
         live.surface.inner.window.prefer(if still { .Instant } else { .Full })
+        if !live.fonts {
+            live.fonts = true
+            for f in [(ui.FACE_REGULAR, "Poppins-Regular"), (ui.FACE_MEDIUM, "Poppins-Medium"), (ui.FACE_SEMIBOLD, "Poppins-SemiBold"),
+                (ui.FACE_BOLD, "Poppins-Bold"), (ui.FACE_USER, "icons")] {
+                let _ = ui.android.font(handle, f.0, "${f.1}.ttf", 0, false)
+            }
+        }
         if kind == ui.android.EV_EXTERNAL {
             live.told(handle, a, text)
             live.surface.inner.window.invalidate()
@@ -140,7 +156,9 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
             }
             .Themes => {
                 l.themes()
-                l.app.m.show_menu("Theme", [bloody.model.Row { label: t.name.clone(), note: "", act: .Theme(t.name.clone()) } for t in l.app.m.themes])
+                let rows: Vec<bloody.model.Row> = [bloody.model.Row { label: "Match the device", note: "", act: .Theme("") }]
+                for t in l.app.m.themes { rows.push(bloody.model.Row { label: t.name.clone(), note: "", act: .Theme(t.name.clone()) }) }
+                l.app.m.show_menu("Theme", move rows)
             }
             .Catalogue => l.app.m.platforms = bloody.catalogue.read(read("${l.home}/catalogue.json"))
         }
@@ -148,6 +166,24 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
     if l.app.m.dirty && !l.home.is_empty() {
         l.app.m.dirty = false
         std.sys.Fs.write_atomic("${l.home}/saved.json", l.app.m.saved.write()) catch { _ => l.app.m.toast = "Couldn't save your settings" }
+    }
+    let m = l.app.m
+    let moving = m.ready && !m.saved.still && m.info is .None && m.look().wallpaper.is_empty()
+    if moving != l.moving {
+        l.moving = moving
+        send(.Map([pair("do", .Text("motion")), pair("on", .Bool(moving))]))
+    }
+    let spots: Vec<cocoon.node.Node> = []
+    let placed = ""
+    for x in m.app_widgets() {
+        let at = [x.0, (x.1 + 0.5).to_u64(), (x.2 + 0.5).to_u64(), x.3.to_u64(), x.4.to_u64()]
+        let list: Vec<cocoon.node.Node> = [.Int("$n") for n in at]
+        for n in at { placed = "$placed $n" }
+        spots.push(.List(list))
+    }
+    if placed != l.placed {
+        l.placed = placed
+        send(.Map([pair("do", .Text("widgets")), pair("list", .List(spots))]))
     }
     for c in l.app.m.out { send(c) }
     l.app.m.out.clear()
@@ -167,11 +203,17 @@ priv fn Live.themes(mut l: Live) needs { std.sys.Fs } {
 priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
     let _ = handle
     let need: Vec<(str, u64)> = []
-    let t = l.app.m.themes[l.app.m.theme()]
+    let t = l.app.m.look()
     if !t.wallpaper.is_empty() { need.push((t.wallpaper.clone(), 960)) }
-    let (first, end) = l.app.m.shown()
-    for i in first..end { need.push((l.app.m.games[l.app.m.items[i]].art.clone(), PICTURE_PX)) }
-    if l.app.m.info is .Some(i) { need.push((l.app.m.games[i.game].art.clone(), PICTURE_PX)) }
+    if l.app.m.on_home() { for path in l.app.m.home_pictures() { need.push((path.clone(), if path.contains("/files/pins/") { 512 } else { PICTURE_PX })) } } else {
+        let (first, end) = l.app.m.shown()
+        for i in first..end { need.push((l.app.m.games[l.app.m.items[i]].art.clone(), PICTURE_PX)) }
+    }
+    if l.app.m.info is .Some(i) {
+        let art = l.app.m.games[i.game].art.clone()
+        if !art.is_empty() { need.push(("blur:$art", 14)) }
+        need.push((art, PICTURE_PX))
+    }
     for n in need {
         if n.0.is_empty() { continue }
         if l.app.find_art(n.0) is .Some(at) {
@@ -232,6 +274,7 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         if data.len() == 1 && button(data[0]) is .Some(b) { l.app.m.press(b) }
         return
     }
+    if code == DRIFT { l.app.drift += 1; return }
     if code == PICTURE { l.picture(handle, data); return }
     let n: cocoon.node.Node = cocoon.node.from_json(data) catch { _ => .Null }
     if code == START || code == STATUS || code == BACK_AGAIN {
@@ -239,6 +282,8 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         l.app.m.tz = std.num.parse_i64(bloody.catalogue.text(n, "tz")) ?? 0
         l.app.m.battery = number(n, "battery")
         l.app.m.charging = bloody.catalogue.text(n, "charging") == "True"
+        l.app.m.online = bloody.catalogue.text(n, "online") == "True"
+        l.app.m.night = bloody.catalogue.text(n, "night") == "True"
         let was = l.app.m.granted
         l.app.m.granted = bloody.catalogue.text(n, "granted") == "True"
         if code == START { l.start(bloody.catalogue.text(n, "home")) }
@@ -258,7 +303,10 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         l.app.m.dirty = true
         l.app.m.toast = bloody.catalogue.text(n, "text")
     }
-    if code == SWIPE { l.app.m.on(.Page(if bloody.catalogue.text(n, "by") == "-1" { -1 } else { 1 })) }
+    if code == PICKED { l.app.m.place(.Picture(bloody.catalogue.text(n, "path"))) }
+    if code == WIDGETS { l.app.m.offered([(bloody.catalogue.text(x, "of"), bloody.catalogue.text(x, "name")) for x in n.items()]) }
+    if code == WIDGET { l.app.m.place(.App(number(n, "id"))) }
+    if code == SWIPE && (bloody.catalogue.text(n, "way") != "up" || (l.app.m.saved.layout is .Scroll && !l.app.m.on_home())) { l.app.m.on(.Page(if bloody.catalogue.text(n, "by") == "-1" { -1 } else { 1 })) }
     if code == HOLD { l.app.m.hold(number(n, "x").to_f32(), number(n, "y").to_f32()) }
     if code == COVER {
         let key = bloody.catalogue.text(n, "key")

@@ -7,7 +7,8 @@ import java.nio.charset.StandardCharsets;
 
 final class Pictures {
     /** u16 path length, path, u16 width, u16 height, RGBA. Null when the file isn't a picture. */
-    static byte[] load(String path, int size) {
+    static byte[] load(String key, int size) {
+        String path = key.startsWith("blur:") ? key.substring(5) : key;
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(path, o);
@@ -25,7 +26,7 @@ final class Pictures {
         int[] from = new int[w * h];
         raw.getPixels(from, 0, w, 0, 0, w, h);
         raw.recycle();
-        byte[] name = path.getBytes(StandardCharsets.UTF_8);
+        byte[] name = key.getBytes(StandardCharsets.UTF_8);
         ByteBuffer out = ByteBuffer.allocate(6 + name.length + tw * th * 4);
         out.putShort((short) name.length).put(name).putShort((short) tw).putShort((short) th);
         // Averages every source pixel under a target pixel, so small covers stay clean.
