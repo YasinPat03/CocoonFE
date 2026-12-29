@@ -1,5 +1,5 @@
 Package {
     name: "bloody"
-    deps: [Dep { name: "cocoon", source: .Path { path: "../../tools" }, caps: [.Fs, .Env, .Stdio] }]
+    deps: [Dep { name: "cocoon", source: .Path { path: "../.." }, caps: [.Fs, .Env, .Stdio] }]
     caps: [.Fs, .Env, .Stdio]
 }

@@ -6,6 +6,7 @@ on:
       - "android/**"
       - "amber/**"
       - "tools/**"
+      - "app/core/**"
       - "package.*"
       - "workspace.blood"
       - ".github/workflows/check-platforms.yml"
@@ -15,6 +16,7 @@ on:
       - "android/**"
       - "amber/**"
       - "tools/**"
+      - "app/core/**"
       - "package.*"
       - "workspace.blood"
       - ".github/workflows/check-platforms.yml"
@@ -42,7 +44,7 @@ jobs:
         run: blood build cocoon.main -o "$RUNNER_TEMP/cocoon"
 
       - name: Test the tool
-        run: cd tools && blood test
+        run: blood test
 
       - name: Get the published catalogue
         run: |

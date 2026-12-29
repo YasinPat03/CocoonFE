@@ -1,5 +1,6 @@
 Package {
     name: "cocoon"
+    src: "tools"
     entry: "cocoon.main"
     deps: [Dep { name: "yaml", source: .Blood, caps: [] }]
     caps: [.Fs, .Env, .Stdio]
