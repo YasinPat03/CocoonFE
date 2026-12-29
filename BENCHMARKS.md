@@ -1,0 +1,62 @@
+# Benchmarks
+
+Measured on 28 December 2026 on one Windows 11 PC. Every comparison alternated between the two versions.
+
+## App: Cocoon 3.13 and BloodyCocoon
+
+Cocoon's app is closed source, so this compares its official APK (`beta-3.13`) with a different app that does less. It isn't the same program in two languages.
+
+Both ran in an Android 14 emulator (x86_64, 4 cores, 4 GB, 1920x1080) with the same test library. Both were fully compiled first (`cmd package compile -m speed`).
+
+| | Cocoon 3.13 | BloodyCocoon | Difference |
+|---|---:|---:|---:|
+| APK size | 218.5 MB | 1.9 MB | 114x smaller |
+| Cold start until the games are visible (median of 6) | 7.87 s | 1.66 s | 4.7x faster |
+| Cold start until Android's first frame (median of 15) | 773 ms | 595 ms | 1.3x faster, noisy |
+| Memory on the home screen (PSS, median of 3) | 159.7 MB | 73.9 MB | 2.2x less |
+| CPU while idle on the home screen (median of 3) | 120% of a core | 0% | |
+
+What to know before quoting these:
+
+- **The emulator draws in software.** Cocoon's home screen is animated and ours is still, so this makes Cocoon look slower and busier than on a real handheld. Expect smaller gaps there. Nothing here has been measured on real hardware.
+- **Cocoon ran native code, ours ran translated ARM code.** That counts against ours.
+- **Much of the size is content and features.** Cocoon's APK holds four processor types, music, video, fonts and a Discord library. Ours is 64-bit ARM only.
+- **"Games are visible"** comes from screen recordings: the time from the first change on screen to the coloured game tiles being in place. The range was 6.97-8.66 s for Cocoon and 1.59-1.93 s for ours.
+- **First-frame times varied a lot:** 534-1222 ms for Cocoon and 500-1603 ms for ours. Cocoon's first frame is blank.
+- Cocoon found 20 of the test games and ours 23, because ours also accepts a folder named "Game Boy".
+
+With 3,000 more games, ours took 543 ms to its first frame and used 76 MB (one run).
+
+## Catalogue tools: Python, Ruby and Java against Blood
+
+Here both versions do the same job and give the same output.
+
+Linux (Docker, `hyperfine`, mean ± standard deviation):
+
+| Job | Original | Blood | Faster |
+|---|---:|---:|---:|
+| Check all platforms | 561 ± 12 ms | 13.6 ± 0.4 ms | 41x |
+| Build the catalogue | 164 ± 5 ms | 35.5 ± 1.5 ms | 4.6x |
+| Check file patterns | 342 ± 14 ms | 0.76 ± 0.10 ms | 447x |
+| Read the YAML files | 86 ± 4 ms | 2.65 ± 0.09 ms | 32x |
+
+Windows (mean ± standard deviation):
+
+| Job | Original | Blood | Faster |
+|---|---:|---:|---:|
+| Check all platforms | 1201 ± 12 ms | 31.5 ± 1.4 ms | 38x |
+| Build the catalogue | 543 ± 13 ms | 50 ± 31 ms | 11x, noisy |
+| Check file patterns | 453 ± 12 ms | 13.7 ± 0.4 ms | 33x |
+| Read the YAML files | 262 ± 6 ms | 23.7 ± 0.8 ms | 11x |
+
+Peak memory on Linux: checking fell from 108.0 MB (the largest of its processes) to 5.8 MB, and building from 27.0 MB to 5.0 MB.
+
+- Most of the original time is Python, Ruby and Java starting up. These are short jobs, so that is most of what a person waits for, but the gap would shrink on long-running work.
+- About 24 ms of Blood's build time is waiting for the disk. It forces each file to disk before replacing the old one, which the original doesn't do.
+
+## How the tools were compared
+
+- The built catalogue, manifest and save rules are byte-identical to the ones upstream publishes.
+- 40,000 random file patterns: the same ones accepted and refused as Java 21, with the same messages. Java 17 words one message differently.
+- 3,000 random YAML files: 2,963 read the same. The rest are the differences listed in the README.
+- 300 corrupted platform files: the port never accepted one the original refuses.

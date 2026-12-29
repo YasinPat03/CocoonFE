@@ -13,6 +13,59 @@
 
 </div>
 
+> [!NOTE]
+> **This is an unofficial fork.** It rewrites this repository's tools in [Blood](https://github.com/anomalyco/blood) and adds BloodyCocoon, a separate Android frontend written in Blood. Cocoon's own app isn't open source, so BloodyCocoon was written from its public description and shares none of its code or artwork. Everything from [About](#about) down describes the official Cocoon app.
+
+## This fork
+
+| Folder | What it is |
+|---|---|
+| [`tools`](tools/) | Checks and builds the platform catalogue. Replaces the Python, Ruby and Java scripts |
+| [`app/core`](app/core/) | BloodyCocoon's logic: library, launching, playtime, themes and navigation |
+| [`app/shell`](app/shell/) | BloodyCocoon's drawing and Android parts |
+
+See [BENCHMARKS.md](BENCHMARKS.md) for speed, and [ROADMAP.md](ROADMAP.md) for what is done and what is next.
+
+### Tools
+
+Install Blood 0.0.26, then run from the repository's root:
+
+```sh
+blood run cocoon.main -- check             # check every platform and the save rules
+blood run cocoon.main -- build --out dist  # build the catalogue
+blood test
+```
+
+They give the same results as the originals on every file here. On unusual input they differ in these ways:
+
+- One name is accepted wherever a list of names is.
+- YAML syntax errors are worded differently, and malformed files are reported instead of ending in a traceback.
+- Explicit YAML tags such as `!!int` are ignored, and `.inf` and `.nan` are refused as keys.
+- `\N{name}` in a file pattern is always refused.
+- An empty `action`, `am` or similar field is refused.
+
+### App
+
+Building needs a JDK, Clang and an Android SDK with the NDK, build-tools and a platform. On Windows, use Git Bash.
+
+```sh
+ANDROID_HOME=/path/to/sdk app/shell/build.sh   # makes app/shell/out/bloodycocoon.apk
+```
+
+It is signed with a debug key unless you set `KEYSTORE` and `KEYSTORE_PASS`. It needs Android 9 or later on 64-bit ARM.
+
+BloodyCocoon finds games in one folder per platform and launches them with this repository's players. It has favourites, folders, multi-select, search, sorting, hidden games, a grid with 3 to 9 columns, a carousel, playtime with a weekly graph, details from `gamelist.xml`, cover downloads from libretro, themes, and controller and touch input. It can be the home app.
+
+It does **not** have dual-screen or external display support, Android widgets, achievements, scraping from other sites, video, music, sound effects, friends lists, quick toggles or a theme store. It has only been tested in an emulator, with stand-ins for the game players, never on a handheld or with a real one.
+
+To add a theme, put a file like this in `BloodyCocoon/themes` on the device. Every colour is optional:
+
+```json
+{ "name": "Sea", "back": "#04222E", "panel": "#0B3A4A", "text": "#F7ECEF", "dim": "#B79AA6", "accent": "#33CCFF", "wallpaper": "sea.png" }
+```
+
+The Android host code in `app/shell/android/host` and `app/shell/java/org/bloodlang` comes from Blood, under its [MIT licence](app/shell/android/LICENSE-blood).
+
 ## About
 
 Cocoon is an emulation frontend (similar to EmulationStation & Pegasus) which acts as an application to organise your library and launch games through Emulators. 

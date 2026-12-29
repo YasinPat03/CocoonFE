@@ -7,7 +7,7 @@ app that behaves like Cocoon, since Cocoon's app source isn't public.
 tick a step's own box once all its substeps are ticked. If something is dropped,
 strike it through and say why.
 
-Last updated: 28 December 2026, 18:55
+Last updated: 28 December 2026, 19:45
 
 ## Part 1: First usable version
 
@@ -30,48 +30,49 @@ Last updated: 28 December 2026, 18:55
   - [x] Draw with Vulkan in the emulator
   - [x] Commit the working starter app
 
-- [ ] **4. App logic**
+- [x] **4. App logic**
   - [x] Split the app into `app/core` (logic) and `app/shell` (Android)
-  - [ ] Read the platform catalogue
-  - [ ] Scan game folders, clean up titles and read tags
-  - [ ] Build the launch request for each emulator
-  - [ ] Save and restore settings, layout and playtime
-  - [ ] Navigation and app state
-  - [ ] Read game details from `gamelist.xml`
-  - [ ] All logic tests pass
+  - [x] Read the platform catalogue
+  - [x] Scan game folders, clean up titles and read tags
+  - [x] Build the launch request for each emulator
+  - [x] Save and restore settings, layout and playtime
+  - [x] Navigation and app state
+  - [x] Read game details from `gamelist.xml`
+  - [x] All logic tests pass
 
-- [ ] **5. Interface**
-  - [ ] Home screen and game grid
-  - [ ] Game artwork
-  - [ ] Controller and touch input
-  - [ ] Game details screen
-  - [ ] Search
-  - [ ] Settings
-  - [ ] Light and dark themes
+- [x] **5. Interface**
+  - [x] Home screen and game grid
+  - [x] Game artwork
+  - [x] Controller and touch input
+  - [x] Game details screen
+  - [x] Search
+  - [x] Settings
+  - [x] Light and dark themes
 
-- [ ] **6. Android integration**
-  - [ ] Choose game folders and get storage access
-  - [ ] Find installed emulators and launch a game
-  - [ ] Track playtime when returning from a game
-  - [ ] Set as the home app
+- [x] **6. Android integration**
+  - [x] Choose game folders and get storage access
+  - [x] Find installed emulators and launch a game
+  - [x] Track playtime when returning from a game
+  - [x] Set as the home app
 
-- [ ] **7. Test and measure**
-  - [ ] Run through every screen in the emulator
-  - [ ] Fix the problems found
-  - [ ] Benchmark the app against Cocoon: size, startup and memory
-  - [ ] Write up all benchmarks, including the tools
+- [x] **7. Test and measure**
+  - [x] Run through every screen in the emulator
+  - [x] Fix the problems found
+  - [x] Benchmark the app against Cocoon: size, startup and memory
+  - [x] Write up all benchmarks, including the tools
 
-- [ ] **8. Wrap up the first version**
-  - [ ] Update the README and build instructions
-  - [ ] Commit everything
-  - [ ] Push to the fork
+- [x] **8. Wrap up the first version**
+  - [x] Update the README and build instructions
+  - [x] Commit everything
+  - [x] Push to the fork
 
 ## Part 2: Matching Cocoon's features
 
 - [ ] **9. Library and layout**
-  - [ ] Folders, shortcuts and multi-select
+  - [x] Folders, shortcuts and multi-select
   - [ ] Saved layout for each zoom level, and Page Mode
-  - [ ] Carousel and Cover Flow
+  - [x] Carousel
+  - [ ] Cover Flow
   - [ ] Cocoon-style widgets
   - [ ] Native Android widgets
 
@@ -82,17 +83,19 @@ Last updated: 28 December 2026, 18:55
 
 - [ ] **11. Game info and activity**
   - [ ] Screenshots and video
-  - [ ] Activity log with weekly graph
+  - [x] Activity log with weekly graph
   - [ ] Picnic-style screenshot organiser
 
 - [ ] **12. Online features** (likely to need your API keys or logins)
-  - [ ] Artwork and details scraping
+  - [x] Cover downloads from libretro (no login needed)
+  - [ ] Artwork and details from other sites
   - [ ] HowLongToBeat times
   - [ ] RetroAchievements and Steam achievements
   - [ ] Discord and Steam friends
 
 - [ ] **13. Themes and system controls**
-  - [ ] Installable themes and asset packs
+  - [x] Themes from a file, with a wallpaper
+  - [ ] Icon, sound and music packs, and a way to browse themes
   - [ ] Quick toggles for Wi-Fi, Bluetooth and Do Not Disturb
 
 - [ ] **14. Real hardware** (needs a handheld)
