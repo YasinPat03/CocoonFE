@@ -34,6 +34,7 @@ const WIDGETS: i32 = 16
 const WIDGET: i32 = 17
 const SIDE: i32 = 18
 const SAID: i32 = 19
+const REST: i32 = 20
 
 /// Pictures kept on the GPU. The host holds 16 MiB in all.
 const PICTURES: u64 = 160
@@ -47,8 +48,10 @@ struct Live {
     asked: Vec<str> = []
     frame: u64 = 0
     fonts: bool = false
-    /// Whether the Activity was told to move the background.
+    /// Whether the Activity was told to keep the beat.
     moving: bool = false
+    /// Where the selection last was.
+    here: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
     /// Where the Activity last put other apps' widgets.
     placed: str = ""
     /// The theme's sounds and music as the Activity last heard.
@@ -87,6 +90,7 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, sti
         // The status post comes once a minute, too coarse to time a session with.
         if live.app.m.now > 0 { live.app.m.now = (std.time.wall_ns() / 1000000000).to_u64() }
         live.surface.inner.window.prefer(if still { .Instant } else { .Full })
+        live.app.quiet = still
         if !live.fonts {
             live.fonts = true
             for f in [(ui.FACE_REGULAR, "Nunito-Regular"), (ui.FACE_MEDIUM, "Nunito-Medium"), (ui.FACE_SEMIBOLD, "Nunito-SemiBold"),
@@ -113,6 +117,8 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, sti
             live.describe()
             live.pictures(handle)
             live.surface.frame(live.app, handle)
+            // What was drawn small or turned away for its entrance now comes in.
+            if live.app.fresh { live.app.fresh = false; live.surface.inner.window.invalidate() }
         }
         flags = live.surface.view_requests(handle, 0, false)
         if live.app.m.busy() { flags = flags | ui.android.REQ_BACK }
@@ -179,8 +185,9 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
         std.sys.Fs.write_atomic("${l.home}/saved.json", l.app.m.saved.write()) catch { _ => l.app.m.toast = "Couldn't save your settings" }
     }
     let m = l.app.m
-    let moving = m.ready && !m.saved.still && m.info is .None && m.look().wallpaper.is_empty()
-    let moving = moving && !m.away
+    let here = m.whereabouts()
+    if here != l.here { l.here = here; l.app.poke = l.app.drift }
+    let moving = m.ready && !l.app.quiet && m.info is .None && !m.away
     if moving != l.moving {
         l.moving = moving
         send(.Map([pair("do", .Text("motion")), pair("on", .Bool(moving))]))
@@ -359,10 +366,29 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         }
         return
     }
-    if code == DRIFT { l.app.drift += 1; return }
+    if code == DRIFT {
+        if !l.app.awake { l.app.awake = true; l.app.poke = l.app.drift }
+        l.app.drift += 1
+        return
+    }
+    if code == REST { l.app.awake = false; return }
     if code == PICTURE { l.picture(handle, data); return }
     let n: cocoon.node.Node = cocoon.node.from_json(data) catch { _ => .Null }
-    if code == SIDE { l.app.second = true; l.app.side = bloody.beside.read(n); return }
+    if code == SIDE {
+        let x = bloody.beside.read(n)
+        if x.key != l.app.side.key || x.title != l.app.side.title || x.kind != l.app.side.kind || x.mood != l.app.side.mood || x.peek != l.app.side.peek {
+            l.app.poke = l.app.drift
+        }
+        if x.scene() != l.app.side.scene() {
+            l.app.turned = l.app.drift
+            l.app.fresh = !l.app.quiet
+            l.app.was = l.app.side.clone()
+            l.app.was_about = l.app.about.clone()
+        }
+        l.app.second = true
+        l.app.side = move x
+        return
+    }
     if code == SAID { l.app.m.said(bloody.catalogue.text(n, "what"), bloody.catalogue.text(n, "key")); return }
     if code == START || code == STATUS || code == BACK_AGAIN {
         l.app.m.now = number(n, "now")

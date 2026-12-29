@@ -559,3 +559,29 @@ test "names a folder with a capital, and keeps the ends of the keyboard together
     m.press(.Accept)
     assert m.saved.folders[0].name == "Rp" && m.keys is .None
 }
+
+test "the ring and the buddy know when the selection moved, and only then" {
+    let m = library(12)
+    let start = m.whereabouts()
+    // At the edge there is nowhere to go, so nothing celebrates.
+    m.press(.Up)
+    assert m.whereabouts() == start
+    m.press(.Right)
+    let tile = m.whereabouts()
+    assert tile != start
+    m.press(.Down)
+    m.press(.Down)
+    let dock = m.whereabouts()
+    assert m.bar is .Some(_) && dock != tile
+    m.press(.Right)
+    assert m.whereabouts() != dock
+}
+
+test "one buddy at a time, on the screen where things happen" {
+    let m = library(12)
+    assert !m.hosts() && !m.side().mood.is_empty()
+    m.press(.Menu)
+    assert m.hosts() && m.side().mood.is_empty()
+    m.press(.Back)
+    assert !m.hosts()
+}

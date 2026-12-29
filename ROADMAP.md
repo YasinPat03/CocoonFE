@@ -7,7 +7,7 @@ app that behaves like Cocoon, since Cocoon's app source isn't public.
 tick a step's own box once all its substeps are ticked. If something is dropped,
 strike it through and say why.
 
-Last updated: 29 December 2026, 00:44
+Last updated: 29 December 2026, 01:32
 
 ## Target device: Retroid Pocket Duo, and nothing else
 
@@ -107,6 +107,9 @@ Read from the device itself, except where noted:
   - [x] Second pass on the look, compared with the real Cocoon on the Duo: a white dock with sticker icons, a moving gradient ring, the selected game filling the top screen, and its facts, pictures and playtime on Select
   - [x] Stickers (Trazo, MIT): a book of them for games, plus ones for favourites, most played and ten hours, and seasonal ones by the clock
   - [x] A buddy whose face follows what you do (Winkfold faces, MIT), with a way to turn it off
+  - [x] Motion that feels alive: a selection ring that glides in about 0.2 seconds, icons that nod when selected, drifting top-screen art for our own tiles, scenes that melt into each other, and a buddy that blinks, waves, hops and dozes off (timed against the real Cocoon on the Duo)
+  - [x] A dock that says what each button does: sections between L1 and R1, search and menu on their own card, and X and Y named in the corners
+  - [x] Both screens come back when the app is reopened after Home sent only one of them away (checked on the Duo)
   - [x] A keyboard on the bottom screen that filters games while you type
   - [x] Moving, resizing and sorting on X, and a question before anything is deleted or reset
   - [x] Pick a games folder on a memory card (tested with a virtual card)

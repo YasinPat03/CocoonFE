@@ -59,7 +59,7 @@ public final class MainActivity extends Activity {
 
     private static final int BUTTON = 1, STATUS = 2, PICTURE = 3, TYPED = 4, APPS = 5, BACK_AGAIN = 6, FAILED = 7,
             SWIPE = 8, HOLD = 9, COVER = 10, TOLD = 11, START = 12, PLATFORMS = 13, DRIFT = 14, PICKED = 15, WIDGETS = 16, WIDGET = 17,
-            SAID = 19;
+            SAID = 19, REST = 20;
     static final int FULL = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
             | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
@@ -87,7 +87,7 @@ public final class MainActivity extends Activity {
     /** An Android screen is open that answers to the library. */
     private boolean asking;
     private int playing = NOWHERE;
-    private boolean moving, showing;
+    private boolean moving, showing, beating;
     private long restAt;
     private final Runnable drift = this::drift;
 
@@ -245,6 +245,10 @@ public final class MainActivity extends Activity {
         if (other == null) return;
         main.removeCallbacks(alone);
         main.postDelayed(alone, 2000);
+        open(other);
+    }
+
+    private void open(Display other) {
         try {
             startActivity(new Intent(this, Beside.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION),
                     ActivityOptions.makeBasic().setLaunchDisplayId(other.getDisplayId()).toBundle());
@@ -306,24 +310,31 @@ public final class MainActivity extends Activity {
         toFront();
     }
 
-    /** Moves the background ten times a second, until nobody has touched the device for a while. */
+    /** Beats ten times a second for everything that moves by itself, on both screens, until nobody has touched the device for a while. */
     private void drift() {
-        main.removeCallbacks(drift);
-        if (!moving || !showing || SystemClock.elapsedRealtime() > restAt) return;
-        send(DRIFT, null);
-        main.postDelayed(drift, 100);
+        beating = moving && showing && SystemClock.elapsedRealtime() < restAt;
+        int code = beating ? DRIFT : REST;
+        send(code, null);
+        Glance there = Glance.current.get();
+        if (there != null) there.send(code, null);
+        if (beating) main.postDelayed(drift, 100);
     }
 
     private void active() {
         restAt = SystemClock.elapsedRealtime() + 12000;
-        main.removeCallbacks(drift);
+        if (beating) return;
+        beating = true;
         main.postDelayed(drift, 100);
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         // The Home button, pressed during a game on the other screen.
-        if (playing == OTHER) returned();
+        if (playing == OTHER) { returned(); return; }
+        // Home sends one screen at a time to the home app, so ours can still be here while the other one is under it.
+        Beside there = Beside.current.get();
+        Display other = otherDisplay();
+        if (playing == NOWHERE && there != null && !there.isFinishing() && !there.shown && other != null) open(other);
     }
 
     @Override protected void onStart() {
@@ -504,7 +515,7 @@ public final class MainActivity extends Activity {
         BloodView to = view;
         if (to != null && to.postEvent(code, data)) return;
         // The library asks for these itself when it starts.
-        if (code == DRIFT || code == STATUS || code == START || code == BACK_AGAIN || code == BUTTON) return;
+        if (code == DRIFT || code == REST || code == STATUS || code == START || code == BACK_AGAIN || code == BUTTON) return;
         synchronized (waiting) { waiting.add(new Object[] { code, data }); }
     }
 

@@ -1,0 +1,174 @@
+/// What the buddy is doing: a pose for every tenth of a second. The view moves smoothly from one to the next.
+namespace bloody.buddy
+
+pub enum Arms { Down, Left, Right, Up }
+
+pub struct Pose {
+    /// The face, by the name of its picture.
+    pub face: str
+    pub arms: Arms = .Down
+    /// How high it jumps, from 0 to 1.
+    pub up: f32 = 0.0
+    /// Wider and lower above 0, thinner and taller below it.
+    pub squash: f32 = 0.0
+    /// Degrees it leans to the right.
+    pub tilt: f32 = 0.0
+    /// Where the face points, from -1 to 1.
+    pub across: f32 = 0.0
+    pub down: f32 = 0.0
+    /// Letters z over its head.
+    pub zs: u64 = 0
+}
+
+enum Kind { Calm, Sleepy, Glad, Upset, Low }
+
+priv fn kind(mood: str) -> Kind {
+    match mood {
+        "calm" => .Calm, "sleepy" => .Sleepy
+        "oops" | "yikes" | "gasp" | "bonk" | "dizzy" | "hmph" => .Upset
+        "sob" | "sulk" | "meh" | "snooze" => .Low
+        _ => .Glad
+    }
+}
+
+/// A slow wave between -1 and 1 that takes `long` tenths of a second.
+pub fn wave(t: u64, long: u64) -> f32 { std.f32.sin((t % long).to_f32() / long.to_f32() * 6.2831853) }
+
+/// Every face a mood can put on, so that all of them are there before they are needed.
+pub fn faces(mood: str) -> Vec<str> {
+    match kind(mood) {
+        .Calm => ["calm", "blink", "wink", "yippee", "snooze"]
+        .Sleepy => ["calm", "blink", "yawn", "snooze", "gasp"]
+        _ => [mood.clone()]
+    }
+}
+
+/// The pose at `t` tenths of a second, `since` tenths after something last happened. Not `awake`, it holds one pose, so nothing
+/// has to be drawn. `gaze` is where the thing it cares about is.
+pub fn pose(mood: str, t: u64, since: u64, awake: bool, gaze: (f32, f32)) -> Pose {
+    let what = kind(mood)
+    if !awake {
+        // It nods off when nobody plays, unless its face has something to say.
+        return if what is .Calm || what is .Sleepy { Pose { face: "snooze", squash: 0.05, tilt: 5.0, across: 0.3, down: 0.5, zs: 3 } } else { Pose { face: mood.clone(), across: gaze.0, down: gaze.1 } }
+    }
+    let p = Pose { face: mood.clone(), squash: wave(t, 32) * 0.018, across: gaze.0, down: gaze.1 }
+    match what {
+        .Calm => calm(mut p, since)
+        .Sleepy => sleepy(mut p, t, since)
+        .Glad => {
+            // Two hops, then a little dance.
+            leap(mut p, since)
+            if since >= 6 { leap(mut p, since - 6) }
+            if since >= 12 {
+                p.tilt = wave(t, 16) * 4.0
+                p.arms = if t % 16 < 8 { .Left } else { .Right }
+                if since % 40 < 6 { p.arms = .Up }
+            }
+        }
+        .Upset => {
+            if since < 9 { p.tilt = if since % 2 == 0 { 7.0 } else { -7.0 }; p.arms = .Up } else { p.tilt = wave(t, 46) * 2.0 }
+        }
+        .Low => {
+            p.squash += 0.05
+            p.tilt = wave(t, 60) * 3.0
+            p.across = wave(t, 60) * 0.3
+            p.down = 0.6
+        }
+    }
+    p
+}
+
+/// Down, up with both arms, and down again.
+priv fn leap(mut p: Pose, since: u64) {
+    if since < 1 { p.squash = 0.13 }
+    else if since < 3 { p.up = 1.0; p.squash = -0.09; p.arms = .Up }
+    else if since == 4 { p.squash = 0.1 }
+}
+
+priv fn calm(mut p: Pose, since: u64) {
+    p.face = "calm"
+    leap(mut p, since)
+    if since < 6 { return }
+    // After a hop it minds its own business: 14 seconds of it, over and over.
+    let at = (since - 6) % 140
+    match at {
+        _ if at >= 22 && at < 34 => { p.across = -1.0; p.down = -0.2 }
+        _ if at >= 36 && at < 48 => { p.across = 1.0; p.down = 0.1 }
+        _ if at >= 60 && at < 74 => {
+            p.face = "yippee"
+            p.tilt = -4.0
+            p.arms = if at / 2 % 2 == 0 { .Right } else { .Up }
+        }
+        _ if at >= 88 && at < 96 => { p.face = "wink"; p.tilt = 7.0; p.arms = .Left }
+        _ if at >= 108 && at < 132 => { p.tilt = wave(at - 108, 12) * 6.0; p.across = wave(at - 108, 12) * 0.5; p.down = 0.0 }
+        _ => {}
+    }
+    for b in [9u64, 35, 52, 55, 80, 102, 136] { if at == b { p.face = "blink" } }
+}
+
+priv fn sleepy(mut p: Pose, t: u64, since: u64) {
+    p.face = "calm"
+    if since < 40 {
+        leap(mut p, since)
+        // Slow blinks, and then a yawn.
+        if since > 6 && since % 13 < 2 { p.face = "blink" }
+        if since >= 28 { p.face = "yawn"; p.squash = -0.05; p.across = 0.0; p.down = -0.4; if since > 30 { p.arms = .Up } }
+        return
+    }
+    let at = (since - 40) % 100
+    if at >= 82 && at < 90 {
+        // Something in a dream.
+        p.face = if at < 87 { "gasp" } else { "blink" }
+        if at < 84 { p.up = 0.6; p.squash = -0.06 }
+        return
+    }
+    p.face = "snooze"
+    p.squash = 0.05 + wave(t, 40) * 0.035
+    p.tilt = 5.0
+    p.across = 0.3
+    p.down = 0.5
+    p.zs = at / 6 % 4
+}
+
+const MOODS: [str; 22] = ["calm", "sleepy", "bonk", "dizzy", "doubt", "gasp", "hehe", "hmph", "meh", "mlem", "nom", "oops", "sly", "smooch", "snooze", "sob", "starstruck", "sulk", "swoon", "wink", "yikes", "yippee"]
+
+test "holds still while nobody plays" {
+    for m in MOODS {
+        let a = pose(m, 3, 900, false, (0.5, 0.0))
+        for t in 4..200u64 {
+            let b = pose(m, t, 900 + t, false, (0.5, 0.0))
+            assert a.face == b.face && a.up == b.up && a.squash == b.squash && a.tilt == b.tilt && a.across == b.across && a.zs == b.zs
+        }
+        assert a.up == 0.0
+    }
+    assert pose("calm", 0, 0, false, (0.0, 0.0)).face == "snooze"
+    // A face that says something stays on.
+    assert pose("sob", 0, 0, false, (0.0, 0.0)).face == "sob"
+}
+
+test "never bends too far, and only wears faces it announced" {
+    for m in MOODS {
+        let known = faces(m)
+        for t in 0..600u64 {
+            let p = pose(m, t + 17, t, true, (-0.6, -0.4))
+            assert p.up >= 0.0 && p.up <= 1.0 && std.f32.abs(p.squash) <= 0.15 && std.f32.abs(p.tilt) <= 8.0
+            assert std.f32.abs(p.across) <= 1.0 && std.f32.abs(p.down) <= 1.0 && p.zs <= 3
+            assert known.contains(p.face)
+        }
+    }
+}
+
+test "reacts at once, blinks, waves and dozes off" {
+    assert pose("calm", 0, 2, true, (0.0, 0.0)).up == 1.0
+    assert pose("oops", 0, 2, true, (0.0, 0.0)).tilt != pose("oops", 0, 3, true, (0.0, 0.0)).tilt
+    let (blinks, waves, sleeps) = (0u64, 0u64, 0u64)
+    for t in 0..146u64 {
+        let p = pose("calm", t, t, true, (0.0, 0.0))
+        if p.face == "blink" { blinks += 1 }
+        if t > 10 && p.arms is .Up { waves += 1 }
+        if pose("sleepy", t, t, true, (0.0, 0.0)).zs > 0 { sleeps += 1 }
+    }
+    assert blinks == 7 && waves > 3 && sleeps > 20
+    // At night too, it is up for as long as somebody plays.
+    for t in 0..28u64 { assert pose("sleepy", t, t, true, (0.0, 0.0)).face != "snooze" }
+}

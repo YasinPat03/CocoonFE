@@ -18,6 +18,8 @@ public final class Beside extends Activity {
 
     /** Something else, such as a game, was in front. */
     private boolean covered;
+    /** This is the front window of its screen. */
+    boolean shown;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -85,6 +87,17 @@ public final class Beside extends Activity {
                 || getDisplay().getDisplayId() != main.otherDisplay().getDisplayId()) { finish(); return; }
         if (covered) main.uncovered();
         covered = false;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        shown = true;
+    }
+
+    // Android may stop a covered window only seconds later, but pauses it at once.
+    @Override protected void onPause() {
+        shown = false;
+        super.onPause();
     }
 
     @Override protected void onStop() {

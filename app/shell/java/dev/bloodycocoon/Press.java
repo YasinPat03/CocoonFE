@@ -12,7 +12,6 @@ import android.graphics.Path;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
-import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -41,12 +40,15 @@ final class Press {
         switch (key.charAt(0)) {
             case 's': return sticker(p[0], p.length > 1 ? Integer.parseInt(p[1]) : 0, size);
             case 'g': return glyph(p[0], color(p[1]), color(p[2]), size);
-            case 't': return tile(p[0], color(p[1]), size);
-            case 'l': return scene(p[0], color(p[1]), p[2].equals("1"), size);
+            case 't': return tile(p[0], color(p[1]), p.length < 3, size);
+            case 'k': return mark(p[0], color(p[1]), size);
+            case 'l': return pool(p[0], color(p[1]), p[2].equals("1"), size);
+            case 'w': return ripples(size);
+            case 'o': return drop(color(p[0]), p[1].equals("1"), size);
             case 'n': return lettering(p[2], color(p[0]), color(p[1]), size);
             case 'd': return doodles(p[0].equals("1"), size);
             case 'b': return buddy(p[0], color(p[1]), color(p[2]), size);
-            case 'r': return sweep(color(p[0]), color(p[1]), size);
+            case 'e': return face(p[0], size);
             default: return null;
         }
     }
@@ -139,8 +141,8 @@ final class Press {
         }
     }
 
-    /** A console's or folder's picture for the grid: its colour, its shape all over, and once more big and white. */
-    private static Bitmap tile(String glyph, int color, int size) {
+    /** A console's or folder's picture for the grid: its colour, its shape all over, and unless that moves by itself, once more big and white. */
+    private static Bitmap tile(String glyph, int color, boolean marked, int size) {
         Bitmap b = paper(size, size);
         Canvas c = new Canvas(b);
         int high = mix(color, 0xFFFFFFFF, 0.42f), low = mix(color, 0xFFFFFFFF, 0.04f);
@@ -158,6 +160,14 @@ final class Press {
         top.quadTo(size / 2f, size * 0.54f, 0, size * 0.36f);
         top.close();
         c.drawPath(top, shine);
+        if (marked) c.drawBitmap(mark(glyph, color, size), 0, 0, null);
+        return b;
+    }
+
+    /** The big white shape on a tile. */
+    private static Bitmap mark(String glyph, int color, int size) {
+        Bitmap b = paper(size, size);
+        Canvas c = new Canvas(b);
         Path mark = shape(glyph, size / 2f, size * 0.5f, size * 0.6f);
         Paint under = ink(0x66000000 | mix(color, 0xFF000000, 0.6f) & 0xFFFFFF);
         under.setMaskFilter(new BlurMaskFilter(size * 0.03f, BlurMaskFilter.Blur.NORMAL));
@@ -172,34 +182,45 @@ final class Press {
         return b;
     }
 
-    /** The large screen behind a console or folder: a puddle of its colour with ripples in it. */
-    private static Bitmap scene(String glyph, int color, boolean dark, int w) {
+    /** The colours of a puddle on the large screen, from above to below. */
+    private static Shader wet(int color, boolean dark, float h) {
+        return new LinearGradient(0, 0, 0, h, mix(color, 0xFFFFFFFF, dark ? 0.12f : 0.38f), mix(color, dark ? 0xFF000000 : 0xFFFFFFFF, dark ? 0.3f : 0.1f), Shader.TileMode.CLAMP);
+    }
+
+    /** Behind a console or folder on the large screen: a puddle of its colour with its shape all over. The ripples and drops move by themselves. */
+    private static Bitmap pool(String glyph, int color, boolean dark, int w) {
         int h = w * 9 / 16;
         Bitmap b = paper(w, h);
         Canvas c = new Canvas(b);
-        float cx = w * 0.74f, cy = h * 0.56f;
-        int high = mix(color, 0xFFFFFFFF, dark ? 0.12f : 0.38f), low = mix(color, dark ? 0xFF000000 : 0xFFFFFFFF, dark ? 0.3f : 0.1f);
-        Path pool = puddle(cx, cy, w * 0.46f, 0);
-        Paint fill = ink(low);
-        fill.setShader(new LinearGradient(0, 0, 0, h, high, low, Shader.TileMode.CLAMP));
+        Path pool = puddle(w * 0.74f, h * 0.56f, w * 0.46f, 0);
+        Paint fill = ink(color);
+        fill.setShader(wet(color, dark, h));
         c.drawPath(pool, fill);
-        c.save();
         c.clipPath(pool);
         scatter(c, glyph, w * 1.1f, h, w * 0.105f, 0x24FFFFFF);
-        c.restore();
+        return b;
+    }
+
+    /** Three rings, one in the other, as wide as the puddle is. */
+    private static Bitmap ripples(int size) {
+        Bitmap b = paper(size, size);
+        Canvas c = new Canvas(b);
         Paint line = ink(0x73FFFFFF);
         line.setStyle(Paint.Style.STROKE);
-        line.setStrokeWidth(w * 0.008f);
-        c.drawPath(puddle(cx, cy, w * 0.37f, 0.5f), line);
+        line.setStrokeWidth(size * 0.0095f);
+        c.drawPath(puddle(size / 2f, size / 2f, size * 0.43f, 0.5f), line);
         line.setAlpha(80);
-        c.drawPath(puddle(cx, cy, w * 0.26f, 1.1f), line);
+        c.drawPath(puddle(size / 2f, size / 2f, size * 0.3f, 1.1f), line);
         line.setAlpha(50);
-        c.drawPath(puddle(cx, cy, w * 0.15f, 1.7f), line);
-        // Drops beside it.
-        fill.setAlpha(235);
-        c.drawPath(puddle(w * 0.16f, h * 0.2f, w * 0.032f, 2), fill);
-        c.drawPath(puddle(w * 0.21f, h * 0.36f, w * 0.014f, 1), fill);
-        c.drawPath(puddle(w * 0.13f, h * 0.84f, w * 0.02f, 3), fill);
+        c.drawPath(puddle(size / 2f, size / 2f, size * 0.17f, 1.7f), line);
+        return b;
+    }
+
+    private static Bitmap drop(int color, boolean dark, int size) {
+        Bitmap b = paper(size, size);
+        Paint fill = ink(color);
+        fill.setShader(wet(color, dark, size * 1.6f));
+        new Canvas(b).drawPath(puddle(size / 2f, size / 2f, size * 0.42f, 2), fill);
         return b;
     }
 
@@ -316,10 +337,9 @@ final class Press {
         return best;
     }
 
-    /** The app's round little friend. Its faces are Winkfold's Blots. */
-    private static Bitmap buddy(String mood, int top, int low, int size) {
-        Bitmap b = paper(size, size), face = load("face_" + mood + ".webp");
-        if (face == null) return null;
+    /** The app's round little friend without its face. `arms` has a letter for each, d or u for down or up. */
+    private static Bitmap buddy(String arms, int top, int low, int size) {
+        Bitmap b = paper(size, size);
         Canvas c = new Canvas(b);
         float r = size * 0.335f, cx = size / 2f, cy = size * 0.54f;
         Path body = new Path();
@@ -342,6 +362,15 @@ final class Press {
         Path thick = new Path();
         thread.getFillPath(curl, thick);
         body.op(thick, Path.Op.UNION);
+        thread.setStrokeWidth(r * 0.3f);
+        for (int side = -1; side <= 1; side += 2) {
+            boolean up = arms.charAt(side < 0 ? 0 : 1) == 'u';
+            Path arm = new Path();
+            arm.moveTo(cx + side * r * 0.8f, cy + r * (up ? 0.1f : 0.2f));
+            arm.quadTo(cx + side * r * 1.12f, cy + r * (up ? 0.02f : 0.24f), cx + side * r * (up ? 1.22f : 1.14f), cy + r * (up ? -0.42f : 0.56f));
+            thread.getFillPath(arm, thick);
+            body.op(thick, Path.Op.UNION);
+        }
         Path all = new Path(body);
         all.op(round, Path.Op.UNION);
         cut(c, all, size * 0.035f, mix(top, 0xFF000000, 0.08f), mix(low, 0xFF000000, 0.14f), new RectF(0, cy - r, size, cy + r), size * 0.022f);
@@ -355,16 +384,35 @@ final class Press {
         cheek.setMaskFilter(new BlurMaskFilter(r * 0.08f, BlurMaskFilter.Blur.NORMAL));
         c.drawOval(cx - r * 0.86f, cy + r * 0.18f, cx - r * 0.44f, cy + r * 0.44f, cheek);
         c.drawOval(cx + r * 0.44f, cy + r * 0.18f, cx + r * 0.86f, cy + r * 0.44f, cheek);
-        c.drawBitmap(face, null, new RectF(cx - r * 0.86f, cy - r * 0.82f, cx + r * 0.86f, cy + r * 0.9f), ink(0xE6000000));
         return b;
     }
 
-    /** The accent there and back, twice, on the slant. Moved along by half its size it looks the same, so the ring can slide it for ever. */
-    private static Bitmap sweep(int top, int low, int size) {
-        Bitmap b = paper(size, size);
-        Paint p = ink(top);
-        p.setShader(new LinearGradient(0, 0, size / 4f, size / 4f, new int[] { mix(top, 0xFFFFFFFF, 0.3f), top, low, top, mix(top, 0xFFFFFFFF, 0.3f) }, null, Shader.TileMode.REPEAT));
-        new Canvas(b).drawRect(0, 0, size, size, p);
+    /** What goes on the buddy: one of Winkfold's Blots, or one of the plain faces it wears most of the time. */
+    private static Bitmap face(String name, int size) {
+        Bitmap b = paper(size, size), drawn = load("face_" + name + ".webp");
+        Canvas c = new Canvas(b);
+        if (drawn != null) { c.drawBitmap(drawn, null, new RectF(0, 0, size, size), ink(0xE6000000)); return b; }
+        c.scale(size / 192f, size / 192f);
+        Paint black = ink(0xE6000000), line = ink(0xE6000000), white = ink(0xF2FFFFFF);
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeWidth(6.5f);
+        for (int side = -1; side <= 1; side += 2) {
+            float x = 96 + side * 39;
+            switch (name) {
+                case "blink": c.drawArc(x - 13, 78, x + 13, 98, 20, 140, false, line); break;
+                case "yawn": c.drawArc(x - 14, 80, x + 14, 104, 205, 130, false, line); break;
+                case "calm":
+                    c.drawOval(x - 13, 72, x + 13, 104, black);
+                    c.drawCircle(x - 4, 81, 5, white);
+                    c.drawCircle(x + 5, 95, 2.4f, white);
+                    break;
+                default: return null;
+            }
+        }
+        if (name.equals("yawn")) {
+            c.drawOval(83, 102, 109, 134, black);
+            c.drawOval(88, 119, 104, 132, ink(0xFFFF8FA8));
+        } else c.drawArc(82, 90, 110, 114, 25, 130, false, line);
         return b;
     }
 

@@ -58,7 +58,19 @@ After the second restyle (29 December 2026), with stickers, full-screen game art
 | Moving around (12 presses, one run, both screens) | 164 frames, none dropped |
 | CPU and frames drawn once left alone (6 seconds) | about 0% and 0 |
 
-Memory went up by about 50 MB because both screens now hold much more artwork. The APK grew from 3.0 to 3.7 MB. The emulator figures in the section above are from before this restyle.
+After the animation pass (29 December 2026), with the same library:
+
+| | BloodyCocoon |
+|---|---:|
+| Cold start until Android's first frame (median of 5) | 242 ms, range 232-254 |
+| Memory, both screens (PSS, one reading) | 141 MB |
+| Moving around (12 quick presses, one run, both screens) | 79 frames, none dropped |
+| Both screens swaying after a press (5 seconds) | 606 frames, none dropped, 29% of one core |
+| CPU and frames drawn once left alone (5 seconds) | about 0% and 0 |
+
+The swaying costs more than the old moving background did, and stops 12 seconds after the last press or touch.
+
+With the second restyle, memory went up by about 50 MB because both screens now hold much more artwork. The APK grew from 3.0 to 3.7 MB. The emulator figures in the section above are from before this restyle.
 
 Whole-program optimisation (`--lto full`) and building for size (`--opt s`) gave the same startup time and CPU within the noise, so the standard build stays. 120 Hz and battery use haven't been measured yet.
 

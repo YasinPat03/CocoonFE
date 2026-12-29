@@ -580,7 +580,10 @@ pub fn Model.side(m: Model) -> bloody.beside.Side {
     if m.info is .Some(i) { game = .Some(i.game); s.open = true }
     s.half = m.half
     s.month_first = m.month_first
-    s.mood = if m.saved.alone { "" } else { m.mood() }
+    s.alone = m.saved.alone
+    s.still = m.saved.still
+    // There is only one buddy, so it leaves this screen while it is needed on the other.
+    s.mood = if m.saved.alone || m.hosts() { "" } else { m.mood() }
     if m.saved.running is .None && m.keys is .Some(k) {
         s.kind = if k.tag == "search" { "search" } else { "folder" }
         s.title = if k.text.is_empty() { k.title.clone() } else { k.text.clone() }
@@ -1048,7 +1051,7 @@ priv fn Model.settings_page(m: Model, page: u64) -> Menu {
     if page == 0 {
         rows.push(set("Theme", "Light, dark, your own, and the ones Cocoon has installed", if m.saved.theme.is_empty() { "Match the device" } else { m.saved.theme }, .Step, .Themes))
         rows.push(set("Accent colour", "The ring, the stickers and your buddy all wear it", if m.saved.accent.is_empty() { "From the theme" } else { m.saved.accent }, .Step, .Accents))
-        rows.push(set("Moving background", "Everything rests a few seconds after you put the device down", "", on(!m.saved.still), .Still))
+        rows.push(set("Moving background", "Doodles wander behind your games, and rest when you put the device down", "", on(!m.saved.still), .Still))
         rows.push(set("Buddy", "Keeps you company in menus and says how things went", "", on(!m.saved.alone), .Buddy))
         if !m.look().music.is_empty() { rows.push(set("Music", "Plays what the theme brought along, quietly", "", on(m.saved.music), .Music)) }
     } else if page == 1 {
@@ -1677,6 +1680,20 @@ pub fn Model.badge(m: Model, game: u64) -> str {
     if secs == most { "crown" } else if secs >= 36000 { "trophy" } else { "" }
 }
 
+/// Whether the library's own screen shows the buddy now.
+pub fn Model.hosts(m: Model) -> bool {
+    m.edit is .Some(_) || !m.marked.is_empty() || !m.toast.is_empty() || !m.menus.is_empty() && !m.menus[m.menus.len() - 1].book || !m.granted || m.games.is_empty() || !m.on_home() && m.items.is_empty()
+}
+
+/// Where the selection is. Whatever moves to greet it does so when this changes.
+pub fn Model.whereabouts(m: Model) -> [u64; 9] {
+    let (menus, at) = if m.menus.is_empty() { (0u64, 0u64) } else { (m.menus.len(), m.menus[m.menus.len() - 1].at + 1) }
+    let bar: u64 = if m.bar is .Some(b) { b + 1 } else { 0 }
+    let edit: u64 = if m.edit is .Some(e) { 1 + e.spot.page * 4096 + e.spot.y * 256 + e.spot.x * 16 + e.spot.w * 4 + e.spot.h } else { 0 }
+    let peek: u64 = if m.peek is .Some(p) { p + 1 } else { 0 }
+    [m.section, m.sel, m.focus, bar, menus, at, edit, m.toast.len(), peek * 4096 + m.marked.len()]
+}
+
 /// How the buddy feels about what is going on.
 pub fn Model.mood(m: Model) -> str {
     let low = std.text.lower(m.toast)
@@ -1709,7 +1726,7 @@ pub fn Model.mood(m: Model) -> str {
     if !m.granted || m.games.is_empty() { return if m.scanned && m.granted && !m.saved.root.is_empty() { "doubt" } else { "yippee" } }
     if m.battery > 0 && m.battery <= 15 && !m.charging { return "sulk" }
     let hour = std.num.max<i64>(m.now.to_i64() + m.tz, 0).to_u64() % 86400 / 3600
-    if hour < 6 || hour >= 23 { "snooze" } else if m.toast.is_empty() { "wink" } else { "yippee" }
+    if !m.toast.is_empty() { "yippee" } else if hour < 6 || hour >= 23 { "sleepy" } else { "calm" }
 }
 
 priv fn Model.press_home(mut m: Model, b: Button) {

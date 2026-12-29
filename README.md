@@ -60,7 +60,7 @@ BloodyCocoon finds games in one folder per platform and launches them with this 
 - **Four library layouts:** pages with a choice of rows, a scrolling grid, a carousel and Cover Flow.
 - **Both screens of a dual-screen handheld.** The library is on the bottom screen. The top one shows the selected game across the whole screen: its picture and logo, or its name in lettering drawn for it. Select turns over its facts, screenshots and playtime while the games stay below. A setting trades the screens. During a game the free screen shows Now playing, and each game can open on either screen.
 - **Stickers.** There is a book of 105 to put on games. Favourites wear a heart, your most played game a crown, and anything you've played for ten hours a trophy.
-- **A buddy** that reacts to what you do, takes the theme's colour, and can be sent away.
+- **A buddy** that reacts to what you do. It blinks, waves, hops and dozes off, takes the theme's colour, and can be sent away.
 - **Light and dark looks** that follow the device, nine accent colours, themes from a file, and the themes Cocoon has installed on the same device, with their wallpapers, icons, frames, sounds and music.
 - **Favourites, folders, multi-select, sorting and hidden games,** and a search that filters as you type, with a keyboard made for the D-pad and thumbs.
 - **Playtime** with a weekly graph, details from `gamelist.xml`, pictures already saved by Cocoon or a scraper such as ES-DE, and cover downloads from libretro.
@@ -68,14 +68,14 @@ BloodyCocoon finds games in one folder per platform and launches them with this 
 
 | Button | Does |
 |---|---|
-| D-pad or stick | Moves. Down from the last row reaches the dock, and going past the side of a page turns it |
+| D-pad or stick | Moves. Down from the last row reaches the dock, with its sections, search and menu, and going past the side of a page turns it |
 | A / B | Play or open / back |
 | X | On the home screen, picks up what is selected: move it, X again to resize it, A to put it down. Elsewhere, changes the sorting |
 | Y | Options for what is selected, with the sticker book |
-| L1, R1 / L2, R2 | Changes section / turns the page |
+| L1, R1 / L2, R2 | Changes section, as shown on the dock / turns the page |
 | Start / Select | Menu / facts about the game |
 
-Settings can swap A with B and X with Y, and turn the sounds, the music, the buddy and the moving background off.
+Settings can swap A with B and X with Y, and turn the sounds, the music, the buddy and the moving background off. Everything holds still if Android is set to remove animations.
 
 It does **not** have achievements, scraping from other sites, video, a music player, friends lists, quick toggles or a theme store. It is built for the Retroid Pocket Duo. It opens and runs there, but games have only been launched in an emulator, with stand-ins for the game players.
 
