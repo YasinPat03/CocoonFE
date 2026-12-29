@@ -9,6 +9,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PathMeasure;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
@@ -47,8 +48,7 @@ final class Press {
             case 'o': return drop(color(p[0]), p[1].equals("1"), size);
             case 'n': return lettering(p[2], color(p[0]), color(p[1]), size);
             case 'd': return doodles(p[0].equals("1"), size);
-            case 'b': return buddy(p[0], color(p[1]), color(p[2]), size);
-            case 'e': return face(p[0], size);
+            case 'b': return buddy(color(p[0]), color(p[1]), size);
             default: return null;
         }
     }
@@ -96,6 +96,13 @@ final class Press {
         white.setStyle(Paint.Style.FILL_AND_STROKE);
         white.setStrokeWidth(edge * 2);
         c.drawPath(shape, white);
+        // Nobody cuts holes into the paper inside a shape, so every line around it is filled too.
+        PathMeasure line = new PathMeasure(shape, true);
+        do {
+            Path one = new Path();
+            line.getSegment(0, line.getLength(), one, true);
+            c.drawPath(one, white);
+        } while (line.nextContour());
         Paint fill = ink(low);
         fill.setShader(new LinearGradient(0, over.top, 0, over.bottom, top, low, Shader.TileMode.CLAMP));
         c.drawPath(shape, fill);
@@ -104,7 +111,9 @@ final class Press {
     private static Bitmap glyph(String glyph, int top, int low, int size) {
         Bitmap b = paper(size, size);
         float m = size * 0.17f;
-        cut(new Canvas(b), shape(glyph, size / 2f, size * 0.485f, size * 0.7f), size * 0.075f, top, low, new RectF(m, m, size - m, size - m), size * 0.03f);
+        Path shape = shape(glyph, size / 2f, size * 0.485f, size * 0.7f);
+        Canvas c = new Canvas(b);
+        cut(c, shape, size * 0.075f, top, low, new RectF(m, m, size - m, size - m), size * 0.03f);
         return b;
     }
 
@@ -337,8 +346,8 @@ final class Press {
         return best;
     }
 
-    /** The app's round little friend without its face. `arms` has a letter for each, d or u for down or up. */
-    private static Bitmap buddy(String arms, int top, int low, int size) {
+    /** The app's round little friend without its face, which Blood draws. */
+    private static Bitmap buddy(int top, int low, int size) {
         Bitmap b = paper(size, size);
         Canvas c = new Canvas(b);
         float r = size * 0.335f, cx = size / 2f, cy = size * 0.54f;
@@ -362,15 +371,6 @@ final class Press {
         Path thick = new Path();
         thread.getFillPath(curl, thick);
         body.op(thick, Path.Op.UNION);
-        thread.setStrokeWidth(r * 0.3f);
-        for (int side = -1; side <= 1; side += 2) {
-            boolean up = arms.charAt(side < 0 ? 0 : 1) == 'u';
-            Path arm = new Path();
-            arm.moveTo(cx + side * r * 0.8f, cy + r * (up ? 0.1f : 0.2f));
-            arm.quadTo(cx + side * r * 1.12f, cy + r * (up ? 0.02f : 0.24f), cx + side * r * (up ? 1.22f : 1.14f), cy + r * (up ? -0.42f : 0.56f));
-            thread.getFillPath(arm, thick);
-            body.op(thick, Path.Op.UNION);
-        }
         Path all = new Path(body);
         all.op(round, Path.Op.UNION);
         cut(c, all, size * 0.035f, mix(top, 0xFF000000, 0.08f), mix(low, 0xFF000000, 0.14f), new RectF(0, cy - r, size, cy + r), size * 0.022f);
@@ -384,35 +384,6 @@ final class Press {
         cheek.setMaskFilter(new BlurMaskFilter(r * 0.08f, BlurMaskFilter.Blur.NORMAL));
         c.drawOval(cx - r * 0.86f, cy + r * 0.18f, cx - r * 0.44f, cy + r * 0.44f, cheek);
         c.drawOval(cx + r * 0.44f, cy + r * 0.18f, cx + r * 0.86f, cy + r * 0.44f, cheek);
-        return b;
-    }
-
-    /** What goes on the buddy: one of Winkfold's Blots, or one of the plain faces it wears most of the time. */
-    private static Bitmap face(String name, int size) {
-        Bitmap b = paper(size, size), drawn = load("face_" + name + ".webp");
-        Canvas c = new Canvas(b);
-        if (drawn != null) { c.drawBitmap(drawn, null, new RectF(0, 0, size, size), ink(0xE6000000)); return b; }
-        c.scale(size / 192f, size / 192f);
-        Paint black = ink(0xE6000000), line = ink(0xE6000000), white = ink(0xF2FFFFFF);
-        line.setStyle(Paint.Style.STROKE);
-        line.setStrokeWidth(6.5f);
-        for (int side = -1; side <= 1; side += 2) {
-            float x = 96 + side * 39;
-            switch (name) {
-                case "blink": c.drawArc(x - 13, 78, x + 13, 98, 20, 140, false, line); break;
-                case "yawn": c.drawArc(x - 14, 80, x + 14, 104, 205, 130, false, line); break;
-                case "calm":
-                    c.drawOval(x - 13, 72, x + 13, 104, black);
-                    c.drawCircle(x - 4, 81, 5, white);
-                    c.drawCircle(x + 5, 95, 2.4f, white);
-                    break;
-                default: return null;
-            }
-        }
-        if (name.equals("yawn")) {
-            c.drawOval(83, 102, 109, 134, black);
-            c.drawOval(88, 119, 104, 132, ink(0xFFFF8FA8));
-        } else c.drawArc(82, 90, 110, 114, 25, 130, false, line);
         return b;
     }
 

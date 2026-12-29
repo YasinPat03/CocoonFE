@@ -1,5 +1,6 @@
-The stickers (st_*.webp) and the buddy's faces (face_*.webp) are made from Trazo (https://github.com/AdityaKodez/trazo)
-and Winkfold (https://github.com/AdityaKodez/winkfold), with a white edge and a shadow added.
+The stickers (st_*.webp) are made from Trazo (https://github.com/AdityaKodez/trazo) and Winkfold
+(https://github.com/AdityaKodez/winkfold), with a white edge and a shadow added. The buddy's faces and the way they move are
+Winkfold's Blots.
 
 == Trazo ==
 

@@ -1,23 +1,28 @@
 /// Draws the model.
 namespace bloody.shell.view
 
-/// A picture on the GPU.
-pub struct Art { pub key: str, pub id: u64, pub w: f32, pub h: f32, pub used: u64 }
+/// A picture on the GPU. `px` is the size it was asked for, which a small file may not have.
+pub struct Art { pub key: str, pub id: u64, pub w: f32, pub h: f32, pub px: u64, pub used: u64 }
 
 pub struct App {
     pub m: bloody.model.Model = bloody.model.Model {}
     pub art: Vec<Art> = []
-    /// The beat: tenths of a second while somebody plays. Everything that moves by itself follows it.
-    pub drift: u64 = 0
-    /// The beat when the selection last went somewhere, or something else happened.
+    /// Milliseconds that somebody could see this. Everything that moves by itself follows it, so none of it needs a spring.
+    pub ms: u64 = 0
+    /// When the selection last went somewhere, or something else happened.
     pub poke: u64 = 0
-    /// Somebody touched the device a moment ago. After that everything comes to rest.
+    /// When the buddy last hopped. It lands before it does so again.
+    pub hop: u64 = 0
+    /// Its mood, and since when.
+    pub mood: str = ""
+    pub felt: u64 = 0
+    /// This is on screen, so it keeps moving.
     pub awake: bool = false
     /// Android was asked to leave animations out.
     pub quiet: bool = false
     /// What is new on screen is drawn once the way it enters.
     pub fresh: bool = false
-    /// The beat when the second screen last turned to something else, and what it showed until then. That stays under the new
+    /// When the second screen last turned to something else, and what it showed until then. That stays under the new
     /// scene until the new one has come in.
     pub turned: u64 = 0
     pub was: bloody.beside.Side = bloody.beside.Side {}
@@ -34,6 +39,14 @@ pub fn App.find_art(a: App, key: str) -> Option<u64> {
         if a.art[i].key == key { return .Some(i) }
     }
     .None
+}
+
+/// Something happened.
+pub fn App.nudge(mut a: App) {
+    // It wakes up with the first of its faces.
+    if a.mood == "sleepy" && a.since() >= bloody.buddy.NAP { a.felt = a.ms }
+    a.poke = a.ms
+    if a.ms > a.hop + bloody.buddy.HOP.to_u64() { a.hop = a.ms }
 }
 
 priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
@@ -54,21 +67,17 @@ const TAP: motion.Token = motion.Token { enter: motion.Spring { duration: 0.24, 
 const MELT: motion.Token = motion.Token { enter: motion.Spring { duration: 0.2, bounce: 0.0 }, exit: motion.Spring { duration: 0.01, bounce: 0.0 } }
 /// Something large coming in.
 const ENTER: motion.Token = motion.Token { enter: motion.Spring { duration: 0.55, bounce: 0.34 }, exit: motion.Spring { duration: 0.3, bounce: 0.0 } }
-/// Slow swaying, made smooth out of ten steps a second.
-const SWAY: motion.Token = motion.Token { enter: motion.Spring { duration: 0.7, bounce: 0.0 }, exit: motion.Spring { duration: 0.7, bounce: 0.0 } }
 /// The buddy's jumps, and the rest of it.
 const JUMP: motion.Token = motion.Token { enter: motion.Spring { duration: 0.24, bounce: 0.1 }, exit: motion.Spring { duration: 0.34, bounce: 0.25 } }
 const JELLY: motion.Token = motion.Token { enter: motion.Spring { duration: 0.34, bounce: 0.45 }, exit: motion.Spring { duration: 0.34, bounce: 0.45 } }
 /// A tile growing under the selection.
 const GROW: motion.Spring = motion.Spring { duration: 0.28, bounce: 0.3 }
 
-/// Tenths of a second since something happened.
-priv fn App.since(s: App) -> u64 { if s.drift > s.poke { s.drift - s.poke } else { 0 } }
+/// Milliseconds since something happened.
+priv fn App.since(s: App) -> u64 { if s.ms > s.poke { s.ms - s.poke } else { 0 } }
 
-/// A number that sways between `-by` and `by`, once every `long` tenths of a second, and comes to rest when everything does.
-priv fn sway(s: App, mut v: ui.View<bloody.model.Msg>, name: str, long: u64, from: u64, by: f32) -> f32 {
-    v.spring(name, if s.awake { bloody.buddy.wave(s.drift + from, long) * by } else { 0.0 }, SWAY)
-}
+/// A number that sways between `-by` and `by`, once every `long` milliseconds.
+priv fn sway(s: App, long: u64, from: u64, by: f32) -> f32 { if s.quiet { 0.0 } else { bloody.buddy.wave(s.ms + from, long) * by } }
 
 priv fn font(mut v: ui.View<bloody.model.Msg>, pt: f32, face: u8, color: u32) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(rgb(color)) })
@@ -155,15 +164,9 @@ priv fn mark_of(which: str, color: u32) -> str { "k:$which:${hex6(color)}" }
 priv fn scene_of(which: str, color: u32, dark: bool) -> str { "l:$which:${hex6(color)}:${if dark { "1" } else { "0" }}" }
 priv fn drop_of(color: u32, dark: bool) -> str { "o:${hex6(color)}:${if dark { "1" } else { "0" }}" }
 const RIPPLES: str = "w:0"
-priv fn body_of(arms: bloody.buddy.Arms, t: bloody.theme.Theme) -> str {
+priv fn body_of(t: bloody.theme.Theme) -> str {
     let (a, b) = if t.accent == 0xFFFFFF { (0xFFE9A8u32, 0xF0B323u32) } else { (t.accent, t.accent2) }
-    "b:${match arms { .Down => "dd", .Left => "ud", .Right => "du", .Up => "uu" }}:${hex6(a)}:${hex6(b)}"
-}
-/// All it takes to draw the buddy in a mood, the most needed first.
-priv fn buddy_prints(mut out: Vec<(str, u64)>, mood: str, t: bloody.theme.Theme) {
-    out.push((body_of(.Down, t), 300))
-    for f in bloody.buddy.faces(mood) { out.push(("e:$f", 190)) }
-    for a in [bloody.buddy.Arms.Up, bloody.buddy.Arms.Left, bloody.buddy.Arms.Right] { out.push((body_of(a, t), 300)) }
+    "b:${hex6(a)}:${hex6(b)}"
 }
 priv fn doodles_of(t: bloody.theme.Theme) -> str { if t.dark { "d:1" } else { "d:0" } }
 priv fn lettering_of(title: str, color: u32) -> str { "n:${hex6(bloody.theme.mix(color, 0xFFFFFF, 110))}:${hex6(color)}:$title" }
@@ -209,16 +212,16 @@ pub fn App.prints(s: App) -> Vec<(str, u64)> {
             if !x.badge.is_empty() { out.push(("s:${x.badge}:-6", 128)) }
             if x.favourite { out.push((HEART_ON, 96)) }
             for i in 0..3u64 { out.push((cut_in(PEEK_ICONS[i], PEEK_COLORS[i]), 80)) }
-            if x.peek == 2 && s.about.shots.is_empty() || x.peek == 3 && x.plays == 0 { buddy_prints(mut out, if x.peek == 2 { "doubt" } else { "mlem" }, t) }
+            if x.peek == 2 && s.about.shots.is_empty() || x.peek == 3 && x.plays == 0 { out.push((body_of(t), 420)) }
         } else if !x.title.is_empty() {
             let which = kind_icon(x.kind, x.console)
             scene_prints(mut out, which, color, t)
-            if !x.mood.is_empty() { buddy_prints(mut out, x.mood, t) }
+            if !x.mood.is_empty() { out.push((body_of(t), 420)) }
             if x.kind != "picture" { out.push((cut_in(which, color), 512)) }
             if x.kind == "console" && !t.icons.is_empty() { out.push((theme_part(t, x.console, "hero"), 960)); out.push((theme_part(t, x.console, "logo"), 640)) }
         } else {
             out.push((doodles_of(t), 340))
-            if !x.mood.is_empty() { buddy_prints(mut out, x.mood, t) }
+            if !x.mood.is_empty() { out.push((body_of(t), 420)) }
             for k in season(x) { out.push((k.clone(), 220)) }
             for g in x.recent { if g.art.is_empty() { out.push((tile_of(console_icon(g.console), bloody.catalogue.folder_color(g.console)), 224)) } }
         }
@@ -238,13 +241,13 @@ pub fn App.prints(s: App) -> Vec<(str, u64)> {
             let (first, room) = window(s.m.height, menu)
             for i in first..std.num.min<u64>(first + room, menu.rows.len()) { out.push((cut_out(act_icon(menu.rows[i].act), t), 84)) }
         }
-        if !mood.is_empty() { buddy_prints(mut out, mood, t) }
+        if !mood.is_empty() { out.push((body_of(t), 420)) }
     }
     if !s.m.granted || s.m.games.is_empty() || s.m.items.is_empty() && !s.m.on_home() {
-        if !s.m.saved.alone { buddy_prints(mut out, if s.m.granted && s.m.scanned { mood.clone() } else { "yippee" }, t) }
+        if !s.m.saved.alone { out.push((body_of(t), 420)) }
         for k in WELCOMES { out.push((k.clone(), 200)) }
     }
-    if (!s.m.toast.is_empty() || s.m.edit is .Some(_) || !s.m.marked.is_empty()) && !mood.is_empty() { buddy_prints(mut out, mood, t) }
+    if (!s.m.toast.is_empty() || s.m.edit is .Some(_) || !s.m.marked.is_empty()) && !mood.is_empty() { out.push((body_of(t), 420)) }
     for x in tab_list(s) { out.push((x.0.clone(), 84)) }
     for i in [bloody.shell.icons.MOVE, bloody.shell.icons.SORT, bloody.shell.icons.OPTIONS] { out.push((cut_out(i, t), 84)) }
     let shown: Vec<u64> = []
@@ -372,7 +375,7 @@ priv fn glide(s: App, mut v: ui.View<bloody.model.Msg>, on: bool, x: f32, y: f32
     let left = less(x0, x1)
     let top = less(y0, y1)
     // The colours turn as it travels, and slowly by themselves.
-    let turn = v.spring("ring turn", s.drift.to_f32() * 0.055, SWAY) + (x0 + y0) * 0.011
+    let turn = (s.ms % 11424).to_f32() * 0.00055 + (x0 + y0) * 0.011
     let open = v.spring("ring open", if on { 1.0 } else { 0.0 }, OPEN)
     Band { x: left, y: top, w: rw + more(x0, x1) - left, h: rh + more(y0, y1) - top, turn, open, there: std.f32.abs(x0 - x) + std.f32.abs(y0 - y) < 3.0 }
 }
@@ -438,40 +441,68 @@ priv fn ring(s: App, mut v: ui.View<bloody.model.Msg>, t: bloody.theme.Theme, x:
 }
 
 /// The tap everything under the selection gets when that arrives: 1 at its height.
-priv fn tap(s: App, mut v: ui.View<bloody.model.Msg>) -> f32 { v.spring("tap", if s.since() < 1 && s.awake { 1.0 } else { 0.0 }, TAP) }
+priv fn tap(s: App, mut v: ui.View<bloody.model.Msg>) -> f32 { v.spring("tap", if s.since() < 100 && s.awake { 1.0 } else { 0.0 }, TAP) }
 
 /// The buddy, `size` on each side and standing on the lower edge. `gaze` is where the thing it looks at is, from -1 to 1.
 priv fn mascot(s: App, mut v: ui.View<bloody.model.Msg>, t: bloody.theme.Theme, mood: str, size: f32, gaze: (f32, f32)) {
     if mood.is_empty() { return }
-    let p = bloody.buddy.pose(mood, s.drift, s.since(), s.awake || s.quiet, gaze)
-    if s.quiet { p = bloody.buddy.Pose { face: bloody.buddy.faces(mood)[0].clone(), across: gaze.0, down: gaze.1 } }
-    let up = v.spring("up", p.up, JUMP) * size * 0.16
-    let squash = v.spring("squash", p.squash, JELLY)
-    let tilt = v.spring("tilt", p.tilt, JELLY)
-    let (across, down) = (v.spring("across", p.across, JUMP), v.spring("down", p.down, JUMP))
-    let what = body_of(p.arms, t)
-    if s.find_art(what) is .None { what = body_of(.Down, t) }
-    let face = "e:${p.face}"
-    if s.find_art(face) is .None { face = "e:${bloody.buddy.faces(mood)[0]}" }
-    let .Some(body) = s.find_art(what) else { return }
-    let (w, h) = (size * (1.0 + squash), size * (1.0 - squash))
+    let .Some(body) = s.find_art(body_of(t)) else { return }
+    let (which, ms) = bloody.buddy.playing(mood, if s.ms > s.felt { s.ms - s.felt } else { 0 }, s.since())
+    let asleep = bloody.blots.ALL[which].name == "snooze"
+    let p = if s.quiet { bloody.buddy.Pose {} } else { bloody.buddy.pose(which, ms, if s.ms > s.hop { s.ms - s.hop } else { 0 }) }
+    let ms = if s.quiet { bloody.buddy.still(which) } else { ms }
+    let (across, down) = (v.spring("across", gaze.0, GLIDE) * size * 0.022, v.spring("down", gaze.1, GLIDE) * size * 0.018)
+    let (w, h) = (size * (1.0 + p.squash), size * (1.0 - p.squash))
     // The soles are 93 hundredths down the picture, and stay where they are.
-    let (left, top) = ((size - w) / 2.0, (size - h) * 0.93 - up)
+    let (left, top) = ((size - w) / 2.0, (size - h) * 0.93 - p.up * size)
     let enter = v.style(ui.Style { fade_enter: true, enter_dy: size * 0.12 })
-    let lean = v.style(ui.Style { rotation: tilt, anchor_x: 0.5, anchor_y: 0.93 })
+    let lean = v.style(ui.Style { rotation: p.tilt, anchor_x: 0.5, anchor_y: 0.93 })
     v.stack("buddy", ui.Box { w: .Fixed(size), h: .Fixed(size), style: enter }) { mut v =>
         v.stack("lean", ui.Box { w: .Fixed(size), h: .Fixed(size), style: lean }) { mut v =>
             put(mut v, "body", left, top) { mut v => v.image("p", ui.Size.new(w, h), ui.ImageId { raw: s.art[body].id.to_u32() }) }
-            if s.find_art(face) is .Some(i) {
-                let (fw, fh) = (w * 0.576, h * 0.576)
-                put(mut v, "face", size / 2.0 - fw / 2.0 + across * size * 0.05, top + h * 0.5534 - fh / 2.0 + down * size * 0.035) { mut v => v.image("p", ui.Size.new(fw, fh), ui.ImageId { raw: s.art[i].id.to_u32() }) }
+            let (fw, fh) = (w * 0.576, h * 0.576)
+            put(mut v, "face", size / 2.0 - fw / 2.0 + across, top + h * 0.5534 - fh / 2.0 + down) { mut v => blot(mut v, which, ms, fw, fh, bloody.theme.mix(t.accent2, 0, 232)) }
+        }
+        // It breathes out a z every now and then.
+        if asleep {
+            for i in 0..3u64 {
+                let k = if s.quiet { 0.25 + i.to_f32() * 0.25 } else { ((ms + i * 1200) % 3600).to_f32() / 3600.0 }
+                put(mut v, "z$i", size * (0.66 + k * 0.17 + 0.02 * std.f32.sin(k * 12.0)), size * (0.24 - k * 0.3)) { mut v =>
+                    let soft = v.style(ui.Style { font: ui.Font.sized(size * (0.11 + i.to_f32() * 0.025), ui.FACE_BOLD), color: .Some(rgb(t.dim)), opacity: less(less(k * 5.0, (1.0 - k) * 3.0), 1.0) })
+                    v.text("z", "z", soft)
+                }
             }
         }
-        for i in 0..p.zs {
-            let n = i.to_f32()
-            put(mut v, "z$i", size * (0.68 + n * 0.09), size * (0.2 - n * 0.1)) { mut v =>
-                let soft = v.style(ui.Style { font: ui.Font.sized(size * (0.12 + n * 0.04), ui.FACE_BOLD), color: .Some(rgb(t.dim)), fade_enter: true, fade_exit: true, enter_dy: 6.0 })
-                v.text("z", "z", soft)
+    }
+}
+
+priv fn spot(m: bloody.buddy.Move, n: u64, w: f32, h: f32) -> ui.canvas.Pt {
+    let p = m.of(bloody.blots.POINTS[n])
+    ui.canvas.Pt.new(p.0 * w / 100.0, p.1 * h / 100.0)
+}
+
+/// A face of the buddy, `ms` into its loop. It is drawn from its shapes, so that every part can move the way it was animated.
+priv fn blot(mut v: ui.View<bloody.model.Msg>, which: u64, ms: u64, w: f32, h: f32, color: u32) {
+    let b = bloody.blots.ALL[which]
+    let parts = bloody.buddy.parts(which, ms)
+    let ink = rgb(color)
+    v.canvas("face", ui.Size.new(w, h)) { mut c, _ =>
+        for i in b.shapes..b.shapes + b.drawn {
+            let shape = bloody.blots.SHAPES[i]
+            let m = parts[shape.part]
+            // Folded away, as the tongue is.
+            if m.grows() < 0.004 { continue }
+            for k in shape.tris..shape.tris + shape.filled { let t = bloody.blots.TRIS[k]; c.tri_solid(spot(m, t.0, w, h), spot(m, t.1, w, h), spot(m, t.2, w, h), ink, 0) }
+            // A thin line around the triangles makes their edges smooth.
+            let width = if shape.wide > 0.0 { shape.wide * w / 100.0 * std.f32.sqrt(m.grows()) } else { 0.6 }
+            for k in shape.lines..shape.lines + shape.drawn {
+                let (from, n, closed) = bloody.blots.LINES[k]
+                let was = spot(m, from, w, h)
+                for j in 1..n + closed {
+                    let next = spot(m, from + j % n, w, h)
+                    c.line(was, next, ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND })
+                    was = next
+                }
             }
         }
     }
@@ -595,8 +626,7 @@ priv fn scenery(s: App, t: bloody.theme.Theme, wall: str, w: f32, h: f32, mut v:
     }
     let .Some(i) = s.find_art(doodles_of(t)) else { return }
     let each: f32 = 170.0
-    let off = v.spring("wander", if if s.second { s.side.still } else { s.m.saved.still } { 0.0 } else { s.drift.to_f32() * 0.5 }, SWAY)
-    let off = off - std.f32.floor(off / each) * each
+    let off = if s.quiet || (if s.second { s.side.still } else { s.m.saved.still }) { 0.0 } else { (s.ms % 34000).to_f32() / 34000.0 * each }
     let (cols, rows) = ((w / each).to_u64() + 2, (h / each).to_u64() + 2)
     let clip = v.style(ui.Style { clip_children: true })
     // Hangs from the far corner, so that it can come in from the near one.
@@ -1121,7 +1151,7 @@ priv fn tile(s: App, t: bloody.theme.Theme, game: u64, w: f32, h: f32, on: bool,
         if s.m.saved.favourites.contains(g.key) { put(mut v, "heart", side * 0.74, side * -0.1) { mut v => print(s, mut v, "p", HEART_ON, side * 0.36) } }
         let put_on = s.m.saved.sticker(g.key)
         // Stickers are a little loose.
-        let lean = if on { kick * 16.0 + sway(s, mut v, "loose", 34, 0, 4.0) } else { 0.0 }
+        let lean = if on { kick * 16.0 + sway(s, 3400, 0, 4.0) } else { 0.0 }
         if s.m.marked.contains(g.key) { put(mut v, "tick", side * 0.62, side * 0.6) { mut v => popped(mut v, kick * 0.15, 0.0, side * 0.48) { mut v => print(s, mut v, "p", "s:checkmark:8", side * 0.48) } } }
         else if !put_on.is_empty() { put(mut v, "sticker", side * 0.6, side * 0.58) { mut v => popped(mut v, kick * 0.12, lean, side * 0.5) { mut v => print(s, mut v, "p", "s:$put_on:-10", side * 0.5) } } }
     } }
@@ -1146,7 +1176,7 @@ priv fn plate_of(s: App, t: bloody.theme.Theme, which: str, color: u32, side: f3
         }
         if loose {
             put(mut v, "mark", edge, edge) { mut v =>
-                popped(mut v, kick * 0.16, kick * -11.0 + sway(s, mut v, "nod", 36, 0, 3.5), side - edge * 2.0) { mut v => print(s, mut v, "p", mark_of(which, color), side - edge * 2.0) }
+                popped(mut v, kick * 0.16, kick * -11.0 + sway(s, 3600, 0, 3.5), side - edge * 2.0) { mut v => print(s, mut v, "p", mark_of(which, color), side - edge * 2.0) }
             }
         }
         v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => inside(mut v) }
@@ -1746,7 +1776,7 @@ priv fn book(s: App, t: bloody.theme.Theme, menu: bloody.model.Menu, mut v: ui.V
                 let (x, y) = (16.0 + cell * (at % across).to_f32(), 48.0 + cell * (at / across).to_f32())
                 ring(s, mut v, t, x + 3.0, y + 3.0, cell - 6.0, cell - 6.0, 18.0, 4.0)
                 let kick = tap(s, mut v)
-                let lean = kick * 12.0 + sway(s, mut v, "lean", 34, 0, 4.0)
+                let lean = kick * 12.0 + sway(s, 3400, 0, 4.0)
                 v.stack("p$first", ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
                     for i in first..std.num.min<u64>(first + each, menu.rows.len()) {
                         let n = i - first
@@ -2050,7 +2080,7 @@ priv fn scene(s: App, x: bloody.beside.Side, a: bloody.model.Details, old: bool,
     let (w, h) = (s.m.width, s.m.height)
     let id = x.scene()
     let picture = if x.key.is_empty() { "" } else { behind_of(x, a, x.peek > 0) }
-    let ready = picture.is_empty() || s.find_art(picture) is .Some(_) || !s.awake || s.drift > s.turned + 4
+    let ready = picture.is_empty() || s.find_art(picture) is .Some(_) || !s.awake || s.ms > s.turned + 400
     let fresh = !old && !s.quiet && (s.fresh || !ready)
     let melt = v.spring("melt $id", if fresh { 0.0 } else { 1.0 }, MELT)
     let done = old || melt >= 1.0
@@ -2083,7 +2113,7 @@ const PEEK_X: f32 = 276.0
 priv fn puddles(s: App, t: bloody.theme.Theme, which: str, color: u32, fresh: bool, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
     let come = v.spring("come", if fresh { 0.0 } else { 1.0 }, ENTER)
     let away = (1.0 - come) * w * 0.12
-    let (dx, dy) = (sway(s, mut v, "pool x", 88, 0, w * 0.011), sway(s, mut v, "pool y", 62, 15, h * 0.012))
+    let (dx, dy) = (sway(s, 8800, 0, w * 0.011), sway(s, 6200, 1500, h * 0.012))
     if s.find_art(scene_of(which, color, t.dark)) is .Some(i) {
         // A little too big, so that no edge shows.
         let k: f32 = 1.05
@@ -2093,14 +2123,14 @@ priv fn puddles(s: App, t: bloody.theme.Theme, which: str, color: u32, fresh: bo
         }
     }
     if s.find_art(RIPPLES) is .Some(i) {
-        let size = w * 0.86 * (0.9 + 0.1 * come) + sway(s, mut v, "breath", 50, 0, w * 0.014)
+        let size = w * 0.86 * (0.9 + 0.1 * come) + sway(s, 5000, 0, w * 0.014)
         put(mut v, "ripples", w * 0.74 - size / 2.0 + away * 0.5 - dx * 1.6, h * 0.56 - size / 2.0 - dy * 1.4) { mut v => v.image("p", ui.Size.new(size, size), ui.ImageId { raw: s.art[i].id.to_u32() }) }
     }
     if s.find_art(drop_of(color, t.dark)) is .Some(i) {
         let drops: [(f32, f32, f32, u64); 3] = [(0.16, 0.2, 0.076, 0), (0.215, 0.37, 0.034, 21), (0.13, 0.84, 0.048, 40)]
         for d in 0..3u64 {
             let (x, y, size) = (drops[d].0 * w, drops[d].1 * h, drops[d].2 * w * less(come, 1.0))
-            let float = sway(s, mut v, "drop$d", 44 + d * 13, drops[d].3, h * 0.022)
+            let float = sway(s, (44 + d * 13) * 100, (drops[d].3) * 100, h * 0.022)
             put(mut v, "drop$d", x - size / 2.0, y - size / 2.0 + float) { mut v => v.image("p", ui.Size.new(size, size), ui.ImageId { raw: s.art[i].id.to_u32() }) }
         }
     }
@@ -2234,8 +2264,8 @@ priv fn podium(s: App, x: bloody.beside.Side, fresh: bool, late: bool, w: f32, h
         let size: f32 = if words { 176.0 } else { 224.0 }
         // It pops out of the page, and then hangs there, swinging a little.
         let come = v.spring("big in", if fresh { 0.0 } else { 1.0 }, ENTER)
-        let float = sway(s, mut v, "float", 40, 0, 5.0)
-        let swing = sway(s, mut v, "swing", 58, 9, 4.5) - (1.0 - come) * 16.0
+        let float = sway(s, 4000, 0, 5.0)
+        let swing = sway(s, 5800, 900, 4.5) - (1.0 - come) * 16.0
         put(mut v, "big", (w - size) / 2.0, (if words { 58.0 } else { 62.0 }) + float) { mut v => popped(mut v, (come - 1.0) * 0.3, swing, size) { mut v => print_soft(s, mut v, "p", cut_in(which, color), size) } }
     }
 }
@@ -2281,7 +2311,7 @@ priv fn resting(s: App, x: bloody.beside.Side, mut v: ui.View<bloody.model.Msg>)
     let some = !x.recent.is_empty()
     let big_one = w >= 700.0
     let spots: [(f32, f32, f32); 4] = [(w * 0.07, h * 0.1, 96.0), (w * 0.2, h * 0.36, 64.0), (w * 0.74, h * 0.36, 78.0), (w * 0.88, h * 0.2, 70.0)]
-    if big_one { for i in 0..4u64 { let bob = sway(s, mut v, "bob$i", 38 + i * 9, i * 13, 5.0); put(mut v, "s$i", spots[i].0, spots[i].1 + bob) { mut v => print_soft(s, mut v, "p", season(x)[i], spots[i].2) } } }
+    if big_one { for i in 0..4u64 { let bob = sway(s, (38 + i * 9) * 100, (i * 13) * 100, 5.0); put(mut v, "s$i", spots[i].0, spots[i].1 + bob) { mut v => print_soft(s, mut v, "p", season(x)[i], spots[i].2) } } }
     put(mut v, "clock", 0.0, if some { h * 0.1 } else { h * 0.22 }) { mut v =>
         let enter = v.style(ui.Style { fade_enter: true })
         v.col("c", ui.Box { w: .Fixed(w), h: .Hug, align: .Center, style: enter }) { mut v =>

@@ -1,8 +1,8 @@
 """Cuts the stickers out of the Trazo and Winkfold sets: python make.py TRAZO WINKFOLD CHROME
 
 TRAZO and WINKFOLD are checkouts of github.com/AdityaKodez/trazo and github.com/AdityaKodez/winkfold, both under the MIT
-licence (assets/stickers-MIT.txt). CHROME draws the SVGs. Needs Pillow. Writes assets/st_*.webp, assets/face_*.webp and
-core/stickers.blood. Drawings of other people's characters are left out.
+licence (assets/stickers-MIT.txt). CHROME draws the SVGs. Needs Pillow. Writes assets/st_*.webp and core/stickers.blood.
+The faces of the buddy come from blots.py. Drawings of other people's characters are left out.
 """
 import json
 import os
@@ -26,7 +26,6 @@ WINKFOLD = {
     "pixels": "beret headphones ball-cap beanie shades cat-ears sprout crown goggles bucket-hat grump tilted-nap".split(),
     "bauhaus": "dizzy clover cuppa fizz frill pip torch prong slink plop flare glint nova streak".split(),
 }
-FACES = "hmph mlem meh gasp hehe swoon snooze doubt sob smooch dizzy yippee oops starstruck sly yikes sulk bonk nom wink".split()
 TAIL = r"""
 pub fn known(name: str) -> bool {
     for s in ALL { if s == name { return true } }
@@ -106,10 +105,6 @@ def main(trazo, winkfold, chrome):
             bodies.append(re.sub(r'(id="|url\(#|href="#)', r"\g<1>%s-%s-" % (pack, name), still(pack, name)))
     for name, art in zip(names, shoot(chrome, bodies)):
         die_cut(art).resize((SIZE, SIZE), Image.LANCZOS).save(os.path.join(assets, "st_%s.webp" % name.replace("-", "_")), quality=86, method=6)
-    # Only the faces: the app draws the body in the accent colour.
-    faces = [re.sub(r"<circle[^>]*/>", "", still("blots", name), count=1) for name in FACES]
-    for name, art in zip(FACES, shoot(chrome, faces)):
-        art.crop((48, 48, CELL - 48, CELL - 48)).resize((SIZE, SIZE), Image.LANCZOS).save(os.path.join(assets, "face_%s.webp" % name), quality=90, method=6)
     with open(os.path.join(here, "..", "..", "core", "stickers.blood"), "w", encoding="utf8", newline="\n") as f:
         f.write("/// The stickers in assets, in the order of the sticker book. stickers/make.py writes this file.\nnamespace bloody.stickers\n\n")
         f.write("pub const ALL: [str; %d] = [\n" % len(names))

@@ -87,8 +87,7 @@ public final class MainActivity extends Activity {
     /** An Android screen is open that answers to the library. */
     private boolean asking;
     private int playing = NOWHERE;
-    private boolean moving, showing, beating;
-    private long restAt;
+    private boolean moving, showing;
     private final Runnable drift = this::drift;
 
     private final BroadcastReceiver watch = new BroadcastReceiver() {
@@ -310,21 +309,15 @@ public final class MainActivity extends Activity {
         toFront();
     }
 
-    /** Beats ten times a second for everything that moves by itself, on both screens, until nobody has touched the device for a while. */
+    /** Tells both screens whether anybody can see them, which is when things move by themselves. Says so again now and then, for a view that is new. */
     private void drift() {
-        beating = moving && showing && SystemClock.elapsedRealtime() < restAt;
-        int code = beating ? DRIFT : REST;
+        main.removeCallbacks(drift);
+        boolean on = moving && showing;
+        int code = on ? DRIFT : REST;
         send(code, null);
         Glance there = Glance.current.get();
         if (there != null) there.send(code, null);
-        if (beating) main.postDelayed(drift, 100);
-    }
-
-    private void active() {
-        restAt = SystemClock.elapsedRealtime() + 12000;
-        if (beating) return;
-        beating = true;
-        main.postDelayed(drift, 100);
+        if (on) main.postDelayed(drift, 1000);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -354,6 +347,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onPause() {
         showing = false;
+        drift();
         stick(-1);
         super.onPause();
     }
@@ -387,7 +381,7 @@ public final class MainActivity extends Activity {
         status(playing == OTHER ? STATUS : BACK_AGAIN);
         showing = true;
         seat();
-        active();
+        drift();
     }
 
     /** There is nothing behind a home app to go back to, so Back mustn't close it. */
@@ -443,13 +437,11 @@ public final class MainActivity extends Activity {
         int key = e.getKeyCode();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         if (key == KeyEvent.KEYCODE_BUTTON_L2 || key == KeyEvent.KEYCODE_BUTTON_R2) {
-            active();
             if (down && e.getRepeatCount() == 0) post(SWIPE, put(new JSONObject(), "by", key == KeyEvent.KEYCODE_BUTTON_L2 ? "-1" : "1"));
             return true;
         }
         int b = button(key);
         if (b < 0) return super.dispatchKeyEvent(e);
-        active();
         if (b < 4) {
             // A pad may report one press both as a key and as a hat. The key wins.
             boolean twice = down && e.getRepeatCount() == 0 && stick == b && SystemClock.uptimeMillis() - stickAt < 60;
@@ -477,7 +469,6 @@ public final class MainActivity extends Activity {
 
     private void again() {
         if (stick < 0 || !showing) return;
-        active();
         press(stick);
         main.postDelayed(again, 80);
     }
@@ -494,18 +485,17 @@ public final class MainActivity extends Activity {
         // Lets go later than it takes hold, so a stick resting near the edge doesn't chatter.
         if (far < (stick < 0 ? 0.55f : 0.4f)) now = -1;
         if (now != told && pad < 0 && SystemClock.uptimeMillis() - toldAt > 60) told = -1;
-        if (now != stick && (now < 0 || (pad < 0 && now != told))) { active(); stick(now); }
+        if (now != stick && (now < 0 || (pad < 0 && now != told))) stick(now);
         return true;
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
-        if (lower) active(); else touched(e);
+        if (!lower) touched(e);
         return super.dispatchTouchEvent(e);
     }
 
     /** A touch on the library, in whichever window it is. */
     void touched(MotionEvent e) {
-        active();
         if (view != null) touch.onTouchEvent(e);
     }
 
@@ -628,7 +618,7 @@ public final class MainActivity extends Activity {
                 case "unwidget": a.runOnUiThread(() -> a.widgets.remove(c.optInt("id"))); break;
                 case "widgets": a.runOnUiThread(() -> a.widgets.place(c.optJSONArray("list"))); break;
                 case "open": a.runOnUiThread(() -> a.open(c.optInt("id"))); break;
-                case "motion": a.runOnUiThread(() -> { a.moving = c.optBoolean("on"); a.active(); }); break;
+                case "motion": a.runOnUiThread(() -> { a.moving = c.optBoolean("on"); a.drift(); }); break;
                 case "grant": a.runOnUiThread(a::grant); break;
                 default: break;
             }

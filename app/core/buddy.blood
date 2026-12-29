@@ -1,174 +1,212 @@
-/// What the buddy is doing: a pose for every tenth of a second. The view moves smoothly from one to the next.
+/// How the buddy moves. Its face is one of the Blots in bloody.blots, played the way that was animated, and its body goes along.
+/// Everything here is worked out from the time, so nothing has to be remembered from one frame to the next.
 namespace bloody.buddy
 
-pub enum Arms { Down, Left, Right, Up }
+/// Where a point ends up: x to a*x + c*y + x0, and y to b*x + d*y + y0.
+pub struct Move { pub a: f32 = 1.0, pub b: f32 = 0.0, pub c: f32 = 0.0, pub d: f32 = 1.0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
 
+pub fn Move.of(m: Move, p: (f32, f32)) -> (f32, f32) { (m.a * p.0 + m.c * p.1 + m.x, m.b * p.0 + m.d * p.1 + m.y) }
+
+/// How much larger it makes an area.
+pub fn Move.grows(m: Move) -> f32 { std.f32.abs(m.a * m.d - m.b * m.c) }
+
+/// First `inner`, then `m`.
+priv fn Move.after(m: Move, inner: Move) -> Move {
+    let (x, y) = m.of((inner.x, inner.y))
+    Move { a: m.a * inner.a + m.c * inner.b, b: m.b * inner.a + m.d * inner.b, c: m.a * inner.c + m.c * inner.d, d: m.b * inner.c + m.d * inner.d, x, y }
+}
+
+/// A step of a part: along, down, degrees, and how much wider and taller.
+pub struct Step { pub x: f32 = 0.0, pub y: f32 = 0.0, pub turn: f32 = 0.0, pub wide: f32 = 1.0, pub tall: f32 = 1.0 }
+
+/// What the body does.
 pub struct Pose {
-    /// The face, by the name of its picture.
-    pub face: str
-    pub arms: Arms = .Down
-    /// How high it jumps, from 0 to 1.
+    /// Parts of its size that it is off the ground.
     pub up: f32 = 0.0
     /// Wider and lower above 0, thinner and taller below it.
     pub squash: f32 = 0.0
     /// Degrees it leans to the right.
     pub tilt: f32 = 0.0
-    /// Where the face points, from -1 to 1.
-    pub across: f32 = 0.0
-    pub down: f32 = 0.0
-    /// Letters z over its head.
-    pub zs: u64 = 0
 }
 
-enum Kind { Calm, Sleepy, Glad, Upset, Low }
+/// A slow wave between -1 and 1 that takes `long` milliseconds.
+pub fn wave(ms: u64, long: u64) -> f32 { std.f32.sin((ms % long).to_f32() / long.to_f32() * 6.2831853) }
 
-priv fn kind(mood: str) -> Kind {
-    match mood {
-        "calm" => .Calm, "sleepy" => .Sleepy
-        "oops" | "yikes" | "gasp" | "bonk" | "dizzy" | "hmph" => .Upset
-        "sob" | "sulk" | "meh" | "snooze" => .Low
-        _ => .Glad
-    }
+/// The number of a face in bloody.blots.ALL.
+pub fn face(mood: str) -> u64 {
+    for i in 0..bloody.blots.ALL.len() { if bloody.blots.ALL[i].name == mood { return i } }
+    // The wink.
+    17
 }
 
-/// A slow wave between -1 and 1 that takes `long` tenths of a second.
-pub fn wave(t: u64, long: u64) -> f32 { std.f32.sin((t % long).to_f32() / long.to_f32() * 6.2831853) }
+/// What it does when it is just there: a wink, and in between one of the others, each played once.
+const CALM: [str; 9] = ["wink", "yippee", "mlem", "wink", "hehe", "smooch", "wink", "sly", "swoon"]
 
-/// Every face a mood can put on, so that all of them are there before they are needed.
-pub fn faces(mood: str) -> Vec<str> {
-    match kind(mood) {
-        .Calm => ["calm", "blink", "wink", "yippee", "snooze"]
-        .Sleepy => ["calm", "blink", "yawn", "snooze", "gasp"]
-        _ => [mood.clone()]
+/// At night it nods off after this long without a press.
+pub const NAP: u64 = 15000
+
+/// The face for a mood that began `ms` ago, `since` milliseconds after something last happened, and how long that face has been on.
+pub fn playing(mood: str, ms: u64, since: u64) -> (u64, u64) {
+    if mood == "sleepy" && since >= NAP { return (face("snooze"), since - NAP) }
+    if mood != "calm" && mood != "sleepy" { return (face(mood), ms) }
+    let all: u64 = 0
+    for m in CALM { all += bloody.blots.ALL[face(m)].long }
+    let left = ms % all
+    for m in CALM {
+        let f = face(m)
+        let long = bloody.blots.ALL[f].long
+        if left < long { return (f, left) }
+        left -= long
     }
+    (face("wink"), 0)
 }
 
-/// The pose at `t` tenths of a second, `since` tenths after something last happened. Not `awake`, it holds one pose, so nothing
-/// has to be drawn. `gaze` is where the thing it cares about is.
-pub fn pose(mood: str, t: u64, since: u64, awake: bool, gaze: (f32, f32)) -> Pose {
-    let what = kind(mood)
-    if !awake {
-        // It nods off when nobody plays, unless its face has something to say.
-        return if what is .Calm || what is .Sleepy { Pose { face: "snooze", squash: 0.05, tilt: 5.0, across: 0.3, down: 0.5, zs: 3 } } else { Pose { face: mood.clone(), across: gaze.0, down: gaze.1 } }
+/// Where a part is at `at`, from 0 to 1, in its loop.
+priv fn step(part: bloody.blots.Part, at: f32) -> Step {
+    if part.many == 0 { return Step {} }
+    let i = part.keys + 1
+    while i + 1 < part.keys + part.many && bloody.blots.KEYS[i].0 <= at { i += 1 }
+    let (from, to) = (bloody.blots.KEYS[i - 1], bloody.blots.KEYS[i])
+    let along = if to.0 > from.0 { std.num.clamp<f32>((at - from.0) / (to.0 - from.0), 0.0, 1.0) * 32.0 } else { 32.0 }
+    let n = std.num.min<u64>(along.to_u64(), 31)
+    let k = bloody.blots.EASE[n] + (bloody.blots.EASE[n + 1] - bloody.blots.EASE[n]) * (along - n.to_f32())
+    Step { x: from.1 + (to.1 - from.1) * k, y: from.2 + (to.2 - from.2) * k, turn: from.3 + (to.3 - from.3) * k, wide: from.4 + (to.4 - from.4) * k, tall: from.5 + (to.5 - from.5) * k }
+}
+
+priv fn phase(b: bloody.blots.Blot, ms: u64) -> f32 { (ms % b.long).to_f32() / b.long.to_f32() }
+
+/// Where every part of a face is after `ms`.
+pub fn parts(which: u64, ms: u64) -> Vec<Move> {
+    let b = bloody.blots.ALL[which]
+    let at = phase(b, ms)
+    let out: Vec<Move> = []
+    for i in 0..b.many {
+        let p = bloody.blots.PARTS[b.parts + i]
+        let s = step(p, at)
+        let turn = s.turn * 0.017453293
+        let (sin, cos) = (std.f32.sin(turn), std.f32.cos(turn))
+        let m = Move { a: cos * s.wide, b: sin * s.wide, c: 0.0 - sin * s.tall, d: cos * s.tall }
+        let (x, y) = m.of((p.x, p.y))
+        m.x = p.x + s.x - x
+        m.y = p.y + s.y - y
+        out.push(if i == 0 { m } else { out[p.parent].after(m) })
     }
-    let p = Pose { face: mood.clone(), squash: wave(t, 32) * 0.018, across: gaze.0, down: gaze.1 }
-    match what {
-        .Calm => calm(mut p, since)
-        .Sleepy => sleepy(mut p, t, since)
-        .Glad => {
-            // Two hops, then a little dance.
-            leap(mut p, since)
-            if since >= 6 { leap(mut p, since - 6) }
-            if since >= 12 {
-                p.tilt = wave(t, 16) * 4.0
-                p.arms = if t % 16 < 8 { .Left } else { .Right }
-                if since % 40 < 6 { p.arms = .Up }
-            }
-        }
-        .Upset => {
-            if since < 9 { p.tilt = if since % 2 == 0 { 7.0 } else { -7.0 }; p.arms = .Up } else { p.tilt = wave(t, 46) * 2.0 }
-        }
-        .Low => {
-            p.squash += 0.05
-            p.tilt = wave(t, 60) * 3.0
-            p.across = wave(t, 60) * 0.3
-            p.down = 0.6
-        }
+    out
+}
+
+/// What the body does with a face that has been on for `ms`, `since` milliseconds after something last happened.
+pub fn pose(which: u64, ms: u64, since: u64) -> Pose {
+    let b = bloody.blots.ALL[which]
+    let p = Pose { squash: wave(ms, 3200) * 0.016, tilt: wave(ms, 5300) * 1.2 }
+    if b.whole > 0 {
+        // Half of what the face as a whole does.
+        let s = step(bloody.blots.PARTS[b.parts + b.whole], phase(b, ms))
+        p.up = std.num.max<f32>(0.0 - s.y, 0.0) * 0.011
+        p.squash += (s.wide - s.tall) * 0.3 + std.num.max<f32>(s.y, 0.0) * 0.008
+        p.tilt += std.num.clamp<f32>(s.turn * 0.5 + s.x * 0.5, -9.0, 9.0)
+    }
+    // Down, up, and down again.
+    let t = since.to_f32()
+    if t < 90.0 { p.squash += 0.12 * std.f32.sin(t / 90.0 * 1.5707963) }
+    else if t < HOP {
+        let k = (t - 90.0) / (HOP - 90.0)
+        p.up += 0.15 * 4.0 * k * (1.0 - k)
+        p.squash += 0.12 - std.num.min<f32>(k * 5.0, 1.0) * 0.19 + std.num.max<f32>(k - 0.75, 0.0) * 0.28
+    } else if t < HOP + 420.0 {
+        let k = (t - HOP) / 420.0
+        p.squash += std.f32.cos(k * 9.0) * 0.12 * (1.0 - k) * (1.0 - k) - 0.12 * std.num.max<f32>(1.0 - k * 6.0, 0.0)
     }
     p
 }
 
-/// Down, up with both arms, and down again.
-priv fn leap(mut p: Pose, since: u64) {
-    if since < 1 { p.squash = 0.13 }
-    else if since < 3 { p.up = 1.0; p.squash = -0.09; p.arms = .Up }
-    else if since == 4 { p.squash = 0.1 }
+/// The moment of a face to show when nothing may move. One would keep its tongue in.
+pub fn still(which: u64) -> u64 { if bloody.blots.ALL[which].name == "mlem" { 1600 } else { 0 } }
+
+/// How long it takes to hop, in milliseconds. It doesn't start over before it has landed.
+pub const HOP: f32 = 430.0
+
+test "knows every face the moods ask for" {
+    for m in ["bonk", "dizzy", "doubt", "gasp", "hehe", "hmph", "meh", "mlem", "nom", "oops", "sly", "smooch", "snooze", "sob", "starstruck", "sulk", "swoon", "wink", "yikes", "yippee"] {
+        assert bloody.blots.ALL[face(m)].name == m
+    }
+    assert bloody.blots.ALL.len() == 20
 }
 
-priv fn calm(mut p: Pose, since: u64) {
-    p.face = "calm"
-    leap(mut p, since)
-    if since < 6 { return }
-    // After a hop it minds its own business: 14 seconds of it, over and over.
-    let at = (since - 6) % 140
-    match at {
-        _ if at >= 22 && at < 34 => { p.across = -1.0; p.down = -0.2 }
-        _ if at >= 36 && at < 48 => { p.across = 1.0; p.down = 0.1 }
-        _ if at >= 60 && at < 74 => {
-            p.face = "yippee"
-            p.tilt = -4.0
-            p.arms = if at / 2 % 2 == 0 { .Right } else { .Up }
+test "plays its faces one after another without an end" {
+    let seen: Vec<u64> = []
+    let (last, was) = (99u64, 0u64)
+    for t in 0..8000u64 {
+        let (f, ms) = playing("calm", t * 50, t * 50)
+        if !seen.contains(f) { seen.push(f) }
+        if f != last { assert ms < 50; last = f } else { assert ms > was || ms < 50 }
+        was = ms
+    }
+    assert seen.len() == 7
+    let sob = playing("sob", 123456, 9)
+    assert sob.0 == face("sob") && sob.1 == 123456
+    // At night it is up for as long as somebody plays.
+    assert playing("sleepy", 20, NAP - 1).0 == face("wink") && playing("sleepy", 20, NAP + 5).0 == face("snooze") && playing("sleepy", 20, NAP + 5).1 == 5
+}
+
+test "every part moves smoothly, and ends where it began" {
+    for f in 0..bloody.blots.ALL.len() {
+        let long = bloody.blots.ALL[f].long
+        let was = parts(f, 0)
+        let moved: f32 = 0.0
+        for t in 1..long / 8 + 1 {
+            let now = parts(f, t * 8)
+            for i in 0..now.len() {
+                let (a, b) = (was[i].of((50.0, 50.0)), now[i].of((50.0, 50.0)))
+                let by = std.f32.abs(a.0 - b.0) + std.f32.abs(a.1 - b.1)
+                moved += by
+                // A tear goes back up while it is too small to be seen.
+                if now[i].grows() > 0.1 && was[i].grows() > 0.1 { assert by < 6.0 }
+            }
+            was = move now
         }
-        _ if at >= 88 && at < 96 => { p.face = "wink"; p.tilt = 7.0; p.arms = .Left }
-        _ if at >= 108 && at < 132 => { p.tilt = wave(at - 108, 12) * 6.0; p.across = wave(at - 108, 12) * 0.5; p.down = 0.0 }
-        _ => {}
-    }
-    for b in [9u64, 35, 52, 55, 80, 102, 136] { if at == b { p.face = "blink" } }
-}
-
-priv fn sleepy(mut p: Pose, t: u64, since: u64) {
-    p.face = "calm"
-    if since < 40 {
-        leap(mut p, since)
-        // Slow blinks, and then a yawn.
-        if since > 6 && since % 13 < 2 { p.face = "blink" }
-        if since >= 28 { p.face = "yawn"; p.squash = -0.05; p.across = 0.0; p.down = -0.4; if since > 30 { p.arms = .Up } }
-        return
-    }
-    let at = (since - 40) % 100
-    if at >= 82 && at < 90 {
-        // Something in a dream.
-        p.face = if at < 87 { "gasp" } else { "blink" }
-        if at < 84 { p.up = 0.6; p.squash = -0.06 }
-        return
-    }
-    p.face = "snooze"
-    p.squash = 0.05 + wave(t, 40) * 0.035
-    p.tilt = 5.0
-    p.across = 0.3
-    p.down = 0.5
-    p.zs = at / 6 % 4
-}
-
-const MOODS: [str; 22] = ["calm", "sleepy", "bonk", "dizzy", "doubt", "gasp", "hehe", "hmph", "meh", "mlem", "nom", "oops", "sly", "smooch", "snooze", "sob", "starstruck", "sulk", "swoon", "wink", "yikes", "yippee"]
-
-test "holds still while nobody plays" {
-    for m in MOODS {
-        let a = pose(m, 3, 900, false, (0.5, 0.0))
-        for t in 4..200u64 {
-            let b = pose(m, t, 900 + t, false, (0.5, 0.0))
-            assert a.face == b.face && a.up == b.up && a.squash == b.squash && a.tilt == b.tilt && a.across == b.across && a.zs == b.zs
-        }
-        assert a.up == 0.0
-    }
-    assert pose("calm", 0, 0, false, (0.0, 0.0)).face == "snooze"
-    // A face that says something stays on.
-    assert pose("sob", 0, 0, false, (0.0, 0.0)).face == "sob"
-}
-
-test "never bends too far, and only wears faces it announced" {
-    for m in MOODS {
-        let known = faces(m)
-        for t in 0..600u64 {
-            let p = pose(m, t + 17, t, true, (-0.6, -0.4))
-            assert p.up >= 0.0 && p.up <= 1.0 && std.f32.abs(p.squash) <= 0.15 && std.f32.abs(p.tilt) <= 8.0
-            assert std.f32.abs(p.across) <= 1.0 && std.f32.abs(p.down) <= 1.0 && p.zs <= 3
-            assert known.contains(p.face)
+        assert moved > 10.0
+        let (first, last) = (parts(f, 0), parts(f, long - 1))
+        for i in 0..first.len() {
+            let (a, b) = (first[i].of((30.0, 60.0)), last[i].of((30.0, 60.0)))
+            assert std.f32.abs(a.0 - b.0) + std.f32.abs(a.1 - b.1) < 0.6
         }
     }
 }
 
-test "reacts at once, blinks, waves and dozes off" {
-    assert pose("calm", 0, 2, true, (0.0, 0.0)).up == 1.0
-    assert pose("oops", 0, 2, true, (0.0, 0.0)).tilt != pose("oops", 0, 3, true, (0.0, 0.0)).tilt
-    let (blinks, waves, sleeps) = (0u64, 0u64, 0u64)
-    for t in 0..146u64 {
-        let p = pose("calm", t, t, true, (0.0, 0.0))
-        if p.face == "blink" { blinks += 1 }
-        if t > 10 && p.arms is .Up { waves += 1 }
-        if pose("sleepy", t, t, true, (0.0, 0.0)).zs > 0 { sleeps += 1 }
+test "faces fit on one canvas, and only use what is there" {
+    for b in bloody.blots.ALL {
+        let (tris, lines) = (0u64, 0u64)
+        assert b.parts + b.many <= bloody.blots.PARTS.len() && b.whole < b.many
+        for i in b.shapes..b.shapes + b.drawn {
+            let s = bloody.blots.SHAPES[i]
+            assert s.part < b.many
+            tris += s.filled
+            for k in s.lines..s.lines + s.drawn {
+                let l = bloody.blots.LINES[k]
+                assert l.0 + l.1 <= bloody.blots.POINTS.len()
+                lines += l.1
+            }
+            for k in s.tris..s.tris + s.filled { let t = bloody.blots.TRIS[k]; assert t.0 < bloody.blots.POINTS.len() && t.1 < bloody.blots.POINTS.len() && t.2 < bloody.blots.POINTS.len() }
+        }
+        assert tris <= 128 && lines <= 256
     }
-    assert blinks == 7 && waves > 3 && sleeps > 20
-    // At night too, it is up for as long as somebody plays.
-    for t in 0..28u64 { assert pose("sleepy", t, t, true, (0.0, 0.0)).face != "snooze" }
+}
+
+test "the body never stops, never bends too far, and hops without a jerk" {
+    for f in 0..bloody.blots.ALL.len() {
+        let was = pose(f, 0, 0)
+        let (low, high) = (was.squash, was.squash)
+        for t in 1..3000u64 {
+            let p = pose(f, t * 4, t * 4)
+            assert p.up >= 0.0 && p.up <= 0.26 && std.f32.abs(p.squash) <= 0.3 && std.f32.abs(p.tilt) <= 11.0
+            assert std.f32.abs(p.up - was.up) < 0.012 && std.f32.abs(p.squash - was.squash) < 0.02 && std.f32.abs(p.tilt - was.tilt) < 1.0
+            low = std.num.min<f32>(low, p.squash)
+            high = std.num.max<f32>(high, p.squash)
+            was = p
+        }
+        assert high - low > 0.05
+        // An hour later it still breathes.
+        assert pose(f, 3600000, 3600000).squash != pose(f, 3600700, 3600700).squash
+    }
+    assert pose(17, 0, 260).up > 0.14
 }

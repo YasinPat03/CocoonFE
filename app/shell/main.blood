@@ -45,10 +45,13 @@ struct Live {
     app: bloody.shell.view.App = bloody.shell.view.App {}
     /// The app's own folder.
     home: str = ""
-    asked: Vec<str> = []
+    /// The pictures on their way, with the size each was asked for.
+    asked: Vec<(str, u64)> = []
     frame: u64 = 0
+    /// When the last frame was.
+    then: u64 = 0
     fonts: bool = false
-    /// Whether the Activity was told to keep the beat.
+    /// Whether the Activity was told that things move by themselves.
     moving: bool = false
     /// Where the selection last was.
     here: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -114,11 +117,15 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, sti
         live.settle()
         if kind == ui.engine.EV_TICK {
             live.frame += 1
+            // Time stands still while nobody can see this, so that nothing jumps when it is back.
+            if live.app.awake && now_ns > live.then { live.app.ms += std.num.min<u64>((now_ns - live.then) / 1000000, 100) }
+            // The rest of a millisecond counts towards the next frame.
+            live.then = now_ns - if live.app.awake && now_ns > live.then { (now_ns - live.then) % 1000000 } else { 0 }
             live.describe()
             live.pictures(handle)
             live.surface.frame(live.app, handle)
-            // What was drawn small or turned away for its entrance now comes in.
-            if live.app.fresh { live.app.fresh = false; live.surface.inner.window.invalidate() }
+            // What was drawn small or turned away for its entrance now comes in. And there is always something moving.
+            if live.app.fresh || live.app.awake { live.app.fresh = false; live.surface.inner.window.invalidate() }
         }
         flags = live.surface.view_requests(handle, 0, false)
         if live.app.m.busy() { flags = flags | ui.android.REQ_BACK }
@@ -186,8 +193,10 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
     }
     let m = l.app.m
     let here = m.whereabouts()
-    if here != l.here { l.here = here; l.app.poke = l.app.drift }
-    let moving = m.ready && !l.app.quiet && m.info is .None && !m.away
+    if here != l.here { l.here = here; l.app.nudge() }
+    let mood = m.mood()
+    if !l.app.second && mood != l.app.mood { l.app.mood = mood; l.app.felt = l.app.ms }
+    let moving = m.ready && !l.app.quiet && !m.away
     if moving != l.moving {
         l.moving = moving
         send(.Map([pair("do", .Text("motion")), pair("on", .Bool(moving))]))
@@ -300,10 +309,10 @@ priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
 priv fn Live.ask(mut l: Live, need: Vec<(str, u64)>) needs { Java } {
     for n in need {
         if n.0.is_empty() { continue }
-        if l.app.find_art(n.0) is .Some(at) {
-            l.app.art[at].used = l.frame
-        } else if !l.asked.contains(n.0) {
-            l.asked.push(n.0.clone())
+        // One picture may be small in one place and large in another. The large one serves both.
+        let have: u64 = if l.app.find_art(n.0) is .Some(at) { l.app.art[at].used = l.frame; l.app.art[at].px } else { 0 }
+        if have < n.1 && !(l.asked.any { a => a.0 == n.0 }) {
+            l.asked.push((n.0.clone(), n.1))
             send(.Map([pair("do", .Text("picture")), pair("path", .Text(n.0.clone())), pair("size", .Int("${n.1}")), pair("second", .Bool(l.app.second))]))
         }
     }
@@ -315,17 +324,23 @@ priv fn Live.picture(mut l: Live, handle: u64, data: [u8]) needs { ui.WindowHost
     let n = data[0].to_u64() * 256 + data[1].to_u64()
     if data.len() < n + 6 { return }
     let key = std.text.from_utf8_lossy(data[2..2 + n])
-    l.asked.retain { k => k != key }
+    let px: u64 = 0
+    for a in l.asked { if a.0 == key { px = a.1 } }
+    l.asked.retain { a => a.0 != key }
     let w = data[n + 2].to_u64() * 256 + data[n + 3].to_u64()
     let h = data[n + 4].to_u64() * 256 + data[n + 5].to_u64()
-    if w == 0 || h == 0 || data.len() != n + 6 + w * h * 4 || l.app.find_art(key) is .Some(_) { return }
+    if w == 0 || h == 0 || data.len() != n + 6 + w * h * 4 { return }
+    if l.app.find_art(key) is .Some(at) {
+        if l.app.art[at].px >= px { return }
+        l.drop(handle, at)
+    }
     while l.app.art.len() >= PICTURES { l.drop_oldest(handle) }
     let id = ui.WindowHost.image(handle, 0, data[n + 6..], w, h)
     while id == 0 && !l.app.art.is_empty() {
         l.drop_oldest(handle)
         id = ui.WindowHost.image(handle, 0, data[n + 6..], w, h)
     }
-    if id != 0 { l.app.art.push(bloody.shell.view.Art { key, id, w: w.to_f32(), h: h.to_f32(), used: l.frame }) }
+    if id != 0 { l.app.art.push(bloody.shell.view.Art { key, id, w: w.to_f32(), h: h.to_f32(), px, used: l.frame }) }
 }
 
 priv fn Live.drop_oldest(mut l: Live, handle: u64) needs { ui.WindowHost } {
@@ -333,6 +348,10 @@ priv fn Live.drop_oldest(mut l: Live, handle: u64) needs { ui.WindowHost } {
     for i in 1..l.app.art.len() {
         if l.app.art[i].used < l.app.art[at].used { at = i }
     }
+    l.drop(handle, at)
+}
+
+priv fn Live.drop(mut l: Live, handle: u64, at: u64) needs { ui.WindowHost } {
     let _ = ui.WindowHost.release_image(handle, l.app.art[at].id)
     let _ = try l.app.art.remove(at)
 }
@@ -367,8 +386,7 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         return
     }
     if code == DRIFT {
-        if !l.app.awake { l.app.awake = true; l.app.poke = l.app.drift }
-        l.app.drift += 1
+        if !l.app.awake { l.app.awake = true; l.app.nudge() }
         return
     }
     if code == REST { l.app.awake = false; return }
@@ -377,10 +395,11 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
     if code == SIDE {
         let x = bloody.beside.read(n)
         if x.key != l.app.side.key || x.title != l.app.side.title || x.kind != l.app.side.kind || x.mood != l.app.side.mood || x.peek != l.app.side.peek {
-            l.app.poke = l.app.drift
+            l.app.nudge()
         }
+        if x.mood != l.app.mood { l.app.mood = x.mood.clone(); l.app.felt = l.app.ms }
         if x.scene() != l.app.side.scene() {
-            l.app.turned = l.app.drift
+            l.app.turned = l.app.ms
             l.app.fresh = !l.app.quiet
             l.app.was = l.app.side.clone()
             l.app.was_about = l.app.about.clone()
