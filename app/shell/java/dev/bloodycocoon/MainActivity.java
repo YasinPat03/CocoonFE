@@ -54,6 +54,7 @@ public final class MainActivity extends Activity {
     private GestureDetector touch;
     private boolean started;
     private long screenOff, away;
+    private Object stay;
     private int stick;
 
     private final BroadcastReceiver watch = new BroadcastReceiver() {
@@ -72,6 +73,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // Android starts a second copy when an app that is already open becomes home. Two would overwrite each other's settings.
+        MainActivity old = current.get();
+        if (old != null) old.finishAndRemoveTask();
         current = new WeakReference<>(this);
         view = new BloodView(this);
         view.setId(1);
@@ -108,9 +112,35 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         current = new WeakReference<>(this);
+        holdBack();
         wake();
         status(started ? BACK_AGAIN : START);
         started = true;
+    }
+
+    /** There is nothing behind a home app to go back to, so Back mustn't close it. */
+    private boolean isHome() {
+        android.content.pm.ResolveInfo home = getPackageManager().resolveActivity(
+                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
+        return home != null && getPackageName().equals(home.activityInfo.packageName);
+    }
+
+    @Override public void onBackPressed() { if (!isHome()) super.onBackPressed(); }
+
+    /** From Android 13 Back goes to a callback instead. BloodView's own is added later, so it still goes first. */
+    private void holdBack() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        boolean home = isHome();
+        if (home == (stay != null)) return;
+        android.window.OnBackInvokedDispatcher to = getOnBackInvokedDispatcher();
+        if (home) {
+            android.window.OnBackInvokedCallback nothing = () -> { };
+            stay = nothing;
+            to.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, nothing);
+        } else {
+            to.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) stay);
+            stay = null;
+        }
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
