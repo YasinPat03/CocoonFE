@@ -58,12 +58,13 @@ BloodyCocoon finds games in one folder per platform and launches them with this 
 
 - **A home screen you arrange yourself,** with games, consoles, folders, pictures, Android widgets, and widgets for the clock, playtime, recent, last played and random games. Each zoom level keeps its own layout.
 - **Four library layouts:** pages with a choice of rows, a scrolling grid, a carousel and Cover Flow.
+- **Both screens of a dual-screen handheld.** The free screen shows the selected game with touch buttons, or Now playing during a game. Each game can open on either screen.
 - **Light and dark looks** that follow the device, nine accent colours and themes from a file.
 - **Favourites, folders, multi-select, search, sorting and hidden games.**
 - **Playtime** with a weekly graph, details from `gamelist.xml` and cover downloads from libretro.
 - **Controller and touch input.** It can be the home app.
 
-It does **not** have dual-screen support, achievements, scraping from other sites, video, music, sound effects, friends lists, quick toggles or a theme store. It has only been tested in an emulator, with stand-ins for the game players, never on a handheld or with a real one.
+It does **not** have achievements, scraping from other sites, video, music, sound effects, friends lists, quick toggles or a theme store. It is built for the Retroid Pocket Duo. It opens and runs there, but games have only been launched in an emulator, with stand-ins for the game players.
 
 To add a theme, put a file like this in `BloodyCocoon/themes` on the device. Every colour is optional:
 

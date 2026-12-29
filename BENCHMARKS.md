@@ -19,7 +19,7 @@ Both ran in an Android 14 emulator (x86_64, 4 cores, 4 GB, 1920x1080) with the s
 
 What to know before quoting these:
 
-- **The emulator draws in software.** Cocoon's home screen redraws all the time, while ours moves its background ten times a second and stops when nobody touches it. Drawing in software makes Cocoon look slower and busier than on a real handheld. Expect smaller gaps there. Nothing here has been measured on real hardware.
+- **The emulator draws in software.** Cocoon's home screen redraws all the time, while ours moves its background ten times a second and stops when nobody touches it. Drawing in software makes Cocoon look slower and busier than on a real handheld. Expect smaller gaps there. The figures from real hardware are in the next section.
 - **Cocoon ran native code, ours ran translated ARM code.** That counts against ours.
 - **Much of the size is content and features.** Cocoon's APK holds four processor types, music, video, fonts and a Discord library. Ours is 64-bit ARM only.
 - **"Games are visible"** comes from screen recordings: the time from the first change on screen to the coloured game tiles being in place. The range was 6.97-8.66 s for Cocoon and 1.37-1.80 s for ours.
@@ -28,6 +28,21 @@ What to know before quoting these:
 - Cocoon found 20 of the test games and ours 23, because ours also accepts a folder named "Game Boy".
 
 With 3,000 more games, before the restyle, ours took 543 ms to its first frame and used 76 MB (one run).
+
+## BloodyCocoon on a Retroid Pocket Duo
+
+Measured on the device itself, with both screens on at 60 Hz, before it had access to any games. Expect higher figures with a full library. Cocoon wasn't measured, so this isn't a comparison.
+
+| | BloodyCocoon |
+|---|---:|
+| Cold start until Android's first frame (median of 10) | 273 ms, range 236-300 |
+| Memory, both screens (PSS) | 88-103 MB |
+| CPU while the background moves (8 seconds) | 3% of a core |
+| CPU and frames drawn once left alone (20 seconds) | 0% and 0 |
+
+Whole-program optimisation (`--lto full`) and building for size (`--opt s`) gave the same startup time and CPU within the noise, so the standard build stays. Scrolling, 120 Hz and battery use haven't been measured yet.
+
+In the emulator with two screens and the test library, it used 80 MB, drew nothing at rest, and used under 10 ms of CPU a minute on the Now playing screen.
 
 ## Catalogue tools: Python, Ruby and Java against Blood
 

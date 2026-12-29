@@ -7,16 +7,17 @@ app that behaves like Cocoon, since Cocoon's app source isn't public.
 tick a step's own box once all its substeps are ticked. If something is dropped,
 strike it through and say why.
 
-Last updated: 28 December 2026, 20:19
+Last updated: 28 December 2026, 21:14
 
 ## Target device: Retroid Pocket Duo, and nothing else
 
-Published specs, to be confirmed on the device itself:
+Read from the device itself, except where noted:
 
-- **Top screen:** 5.5-inch OLED, 1920x1080 (16:9), 120 Hz
-- **Bottom screen:** 4.5-inch OLED, 1280x960 (4:3); most sources say 120 Hz, one says 60 Hz
-- **Chip:** Qualcomm Dragonwing Q-7790 (1x A720 2.6 GHz, 4x A720 2.4 GHz, 3x A520 1.8 GHz), Adreno 722
-- **Memory and system:** 8 GB RAM, 128 GB storage, Android 16, 6,000 mAh battery
+- **Top screen:** 1920x1080 at 369 dpi, 60 or 120 Hz; 5.5-inch OLED (published)
+- **Bottom screen:** 1280x960 at 320 dpi, 60 or 120 Hz; 4.5-inch OLED (published)
+- **Chip:** Qualcomm CQ7790S (1x A720 2.8 GHz, 4x A720 2.4 GHz, 3x A520 1.84 GHz), Adreno graphics
+- **Memory and system:** 8 GB RAM, Android 16; 128 GB storage and 6,000 mAh battery (published)
+- **Controls:** the D-pad has both button and axis codes; the lid has its own switch
 
 ## Part 1: First usable version
 
@@ -82,6 +83,7 @@ Published specs, to be confirmed on the device itself:
   - [x] Light and dark styles close to Cocoon's, with light and dark versions of every screen
   - [x] Home screen: grid, tiles, tabs and status area
   - [x] Carousel, game details, menus, search and settings
+  - [x] Brighter, more varied folder colours, checked in light and dark
   - [x] Selection glow, transitions and a gently animated background
   - [x] Original icons and artwork, with our own name and nothing copied from Cocoon
   - [x] Compare each screen side by side with the public screenshots
@@ -95,16 +97,17 @@ Published specs, to be confirmed on the device itself:
   - [x] Cocoon-style widgets: clock, recent, last played, playtime, random game and picture (music player moved to step 14, Picnic to step 12)
   - [x] Native Android widgets
 
-- [ ] **11. Built for the Retroid Pocket Duo** (next, after the current work)
-  - [ ] Use both screens: games on one, details and controls on the other
-  - [ ] Lay out the top screen for 1920x1080 and the bottom for 1280x960, at readable sizes
-  - [ ] Now Playing on the free screen while a game runs
-  - [ ] Launch each game on the right screen, including dual-screen DS and 3DS emulators
-  - [ ] Built-in buttons, sticks and touch on both screens
-  - [ ] Handle closing the lid, sleep and wake
-  - [ ] Smooth at 120 Hz, dropping to no drawing when nothing moves
-  - [ ] Tune the build for the Duo's processor and Android 16
-  - [ ] Test on an emulator set up with two screens of these sizes
+- [ ] **11. Built for the Retroid Pocket Duo** (only 120 Hz is left, and it needs the Duo)
+  - [x] Use both screens: games on one, details and controls on the other
+  - [x] Lay out the top screen for 1920x1080 and the bottom for 1280x960, at readable sizes
+  - [x] Now Playing on the free screen while a game runs
+  - [x] Launch each game on the right screen, including dual-screen DS and 3DS emulators (tested with stand-ins; real ones in step 15)
+  - [x] Buttons, sticks and touch on both screens (tested with a virtual pad; the real buttons in step 15)
+  - [x] Handle sleep and wake (closing the real lid is in step 15)
+  - [x] No drawing when nothing moves
+  - [ ] Smooth at 120 Hz while moving
+  - [x] Tune the build for the Duo's processor and Android 16 (tried two other builds on the Duo; neither was measurably faster, so the standard one stays)
+  - [x] Test on an emulator set up with two screens of these sizes
   - [ ] ~~Docked and external display layouts~~ (dropped: only the Duo's own screens matter)
 
 - [ ] **12. Game info and activity**
@@ -127,6 +130,8 @@ Published specs, to be confirmed on the device itself:
 
 - [ ] **15. Test on a real Retroid Pocket Duo**
   - [ ] ~~Test on a single-screen device~~ (dropped: only the Duo matters)
-  - [ ] Confirm screen sizes, refresh rates and button codes
+  - [x] Install and open on both of its screens
+  - [ ] Confirm screen sizes, refresh rates and button codes (sizes and rates done)
+  - [ ] Close and open the lid, while browsing and during a game
   - [ ] Launch real games in real emulators on both screens
   - [ ] Measure real frame rates, startup, memory and battery use
