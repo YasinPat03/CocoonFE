@@ -2,26 +2,59 @@ package dev.bloodycocoon;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
 final class Pictures {
-    /** u16 path length, path, u16 width, u16 height, RGBA. Null when the file isn't a picture. */
+    /**
+     * u16 key length, key, u16 width, u16 height, RGBA. Null when there is no such picture.
+     *
+     * The key is a path, "blur:" and a path, "f:", how round, whether dark, a theme's frame folder, "|" and a path,
+     * "i:" and a path without its ending, or something for {@link Press}.
+     */
     static byte[] load(String key, int size) {
-        String path = key.startsWith("blur:") ? key.substring(5) : key;
+        if (key.startsWith("f:")) {
+            int cut = key.indexOf('|');
+            Bitmap cover = decode(key.substring(cut + 1), size);
+            return cover == null ? null : pack(key, Press.framed(cover, key.substring(2, cut), size), size);
+        }
+        if (key.startsWith("i:")) {
+            for (String kind : new String[] { ".png", ".webp", ".jpg" }) {
+                Bitmap found = decode(key.substring(2) + kind, size);
+                if (found != null) return pack(key, found, size);
+            }
+            return null;
+        }
+        Bitmap made = key.startsWith("/") ? null : Press.print(key, size);
+        return pack(key, made != null ? made : decode(key.startsWith("blur:") ? key.substring(5) : key, size), size);
+    }
+
+    /** A picture file, or the first frame of a video, no more than twice as big as needed. */
+    private static Bitmap decode(String path, int size) {
+        if (path.endsWith(".mp4") || path.endsWith(".webm")) {
+            MediaMetadataRetriever film = new MediaMetadataRetriever();
+            try {
+                film.setDataSource(path);
+                return film.getFrameAtTime(0);
+            } catch (RuntimeException e) { return null; }
+            finally { try { film.release(); } catch (Exception e) { /* It has nothing left to let go of. */ } }
+        }
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(path, o);
         int most = Math.max(o.outWidth, o.outHeight);
-        if (most <= 0) return null;
+        // Themes use an empty picture of one point for "none".
+        if (most <= 1) return null;
         o.inJustDecodeBounds = false;
         o.inSampleSize = 1;
         while (most / (o.inSampleSize * 2) >= size) o.inSampleSize *= 2;
-        o.inPremultiplied = false;
-        Bitmap raw = BitmapFactory.decodeFile(path, o);
+        return BitmapFactory.decodeFile(path, o);
+    }
+
+    private static byte[] pack(String key, Bitmap raw, int size) {
         if (raw == null) return null;
-        most = Math.max(raw.getWidth(), raw.getHeight());
-        int w = raw.getWidth(), h = raw.getHeight();
+        int w = raw.getWidth(), h = raw.getHeight(), most = Math.max(w, h);
         int tw = most <= size ? w : Math.max(1, w * size / most), th = most <= size ? h : Math.max(1, h * size / most);
         int[] from = new int[w * h];
         raw.getPixels(from, 0, w, 0, 0, w, h);

@@ -7,7 +7,7 @@ app that behaves like Cocoon, since Cocoon's app source isn't public.
 tick a step's own box once all its substeps are ticked. If something is dropped,
 strike it through and say why.
 
-Last updated: 28 December 2026, 23:57
+Last updated: 29 December 2026, 00:44
 
 ## Target device: Retroid Pocket Duo, and nothing else
 
@@ -104,6 +104,11 @@ Read from the device itself, except where noted:
   - [x] A look close to both Cocoon and iiSU on the two screens, drawn from scratch
   - [x] Simpler controls: tabs you can reach with the D-pad, pages that turn at the edge, button labels on screen, and an A/B swap
   - [x] Our own menu sounds, with a way to turn them off
+  - [x] Second pass on the look, compared with the real Cocoon on the Duo: a white dock with sticker icons, a moving gradient ring, the selected game filling the top screen, and its facts, pictures and playtime on Select
+  - [x] Stickers (Trazo, MIT): a book of them for games, plus ones for favourites, most played and ten hours, and seasonal ones by the clock
+  - [x] A buddy whose face follows what you do (Winkfold faces, MIT), with a way to turn it off
+  - [x] A keyboard on the bottom screen that filters games while you type
+  - [x] Moving, resizing and sorting on X, and a question before anything is deleted or reset
   - [x] Pick a games folder on a memory card (tested with a virtual card)
   - [x] Now Playing on the free screen while a game runs
   - [x] Launch each game on the right screen, including dual-screen DS and 3DS emulators (tested with stand-ins; real ones in step 15)
@@ -116,7 +121,8 @@ Read from the device itself, except where noted:
   - [ ] ~~Docked and external display layouts~~ (dropped: only the Duo's own screens matter)
 
 - [ ] **12. Game info and activity**
-  - [ ] Screenshots and video
+  - [x] Screenshots, from Cocoon's own folder or a scraper's
+  - [ ] Video
   - [x] Activity log with weekly graph
   - [ ] Picnic-style screenshot organiser, with its widget
 
@@ -129,7 +135,8 @@ Read from the device itself, except where noted:
 
 - [ ] **14. Themes and system controls**
   - [x] Themes from a file, with a wallpaper
-  - [ ] Icon, sound and music packs, and a way to browse themes
+  - [x] Icon, frame, sound and music packs, from the themes Cocoon has installed (opened with the three on the Duo; sound and music tested in the emulator)
+  - [ ] A way to browse and download themes
   - [ ] Music player widget
   - [ ] Quick toggles for Wi-Fi, Bluetooth and Do Not Disturb
 

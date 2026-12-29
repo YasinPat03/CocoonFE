@@ -36,6 +36,20 @@ pub struct Side {
     pub online: bool = false
     pub games: u64 = 0
     pub theme: bloody.theme.Theme = bloody.theme.dark()
+    /// What is selected when it isn't a game: "console", "folder", "week", "settings:0" and so on.
+    pub kind: str = ""
+    /// The open tab of the facts plus one, or 0.
+    pub peek: u64 = 0
+    /// Seconds played on each of the last seven days.
+    pub week: Vec<u64> = []
+    pub plays: u64 = 0
+    pub file: str = ""
+    pub sticker: str = ""
+    pub badge: str = ""
+    /// The buddy's face, or empty when it was sent away.
+    pub mood: str = ""
+    pub half: bool = false
+    pub month_first: bool = false
 }
 
 priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
@@ -55,7 +69,9 @@ pub fn Side.node(s: Side) -> cocoon.node.Node {
         pair("recent", .List([.Map([words("key", r.key), words("title", r.title), words("art", r.art), words("console", r.console)]) for r in s.recent])),
         pair("since", .Int("${s.since}")), pair("now", .Int("${s.now}")), pair("tz", .Int("${s.tz}")),
         pair("battery", .Int("${s.battery}")), pair("charging", .Bool(s.charging)), pair("online", .Bool(s.online)), pair("games", .Int("${s.games}")),
-        pair("colours", .List(colours)), pair("dark", .Bool(t.dark)),
+        pair("colours", .List(colours)), pair("dark", .Bool(t.dark)), words("wall", t.top), words("icons", t.icons), words("frames", t.frames)
+        words("kind", s.kind), pair("peek", .Int("${s.peek}")), pair("week", .List([.Int("$x") for x in s.week])), pair("plays", .Int("${s.plays}"))
+        words("file", s.file), words("sticker", s.sticker), words("badge", s.badge), words("mood", s.mood), pair("half", .Bool(s.half)), pair("month", .Bool(s.month_first)),
     ])
 }
 
@@ -68,7 +84,10 @@ pub fn read(n: cocoon.node.Node) -> Side {
         since: number(n, "since"), now: number(n, "now"), tz: std.num.parse_i64(bloody.catalogue.text(n, "tz")) ?? 0
         note: bloody.catalogue.text(n, "note"), section: bloody.catalogue.text(n, "section")
         battery: number(n, "battery"), charging: yes(n, "charging"), online: yes(n, "online"), games: number(n, "games")
+        kind: bloody.catalogue.text(n, "kind"), peek: number(n, "peek"), plays: number(n, "plays"), file: bloody.catalogue.text(n, "file")
+        sticker: bloody.catalogue.text(n, "sticker"), badge: bloody.catalogue.text(n, "badge"), mood: bloody.catalogue.text(n, "mood"), half: yes(n, "half"), month_first: yes(n, "month")
     }
+    for x in n.items_at("week") { s.week.push(std.num.parse_u64(x.show()) ?? 0) }
     for f in n.items_at("facts") {
         let two = f.items()
         if two.len() == 2 { s.facts.push((two[0].show(), two[1].show())) }
@@ -82,7 +101,8 @@ pub fn read(n: cocoon.node.Node) -> Side {
     }
     let c: Vec<u32> = [(std.num.parse_u64(x.show()) ?? 0).to_u32() for x in n.items_at("colours")]
     if c.len() == 8 {
-        s.theme = bloody.theme.Theme { name: "", back: c[0], back2: c[1], panel: c[2], inset: c[3], text: c[4], dim: c[5], accent: c[6], accent2: c[7], dark: yes(n, "dark") }
+        s.theme = bloody.theme.Theme { name: "", back: c[0], back2: c[1], panel: c[2], inset: c[3], text: c[4], dim: c[5], accent: c[6], accent2: c[7], dark: yes(n, "dark")
+            top: bloody.catalogue.text(n, "wall"), icons: bloody.catalogue.text(n, "icons"), frames: bloody.catalogue.text(n, "frames") }
     }
     s
 }
@@ -90,7 +110,7 @@ pub fn read(n: cocoon.node.Node) -> Side {
 test "arrives as it was sent" {
     let s = Side { playing: true, key: "gba/a \"b\".gba", title: "A", art: "/x.png", path: "/r/gba/a.gba", root: "/r", console: "gba", platform: "Game Boy Advance"
         favourite: true, screen: "small", facts: [("Played", "5m")], note: "n", section: "All games", hints: [("A", "Play")], recent: [Small { key: "k", title: "t", art: "", console: "snes" }], since: 5, now: 65, tz: -3600
-        battery: 80, charging: true, games: 3 }
+        battery: 80, charging: true, games: 3, kind: "week", peek: 2, week: [1, 2], sticker: "crown", mood: "hehe", half: true }
     let out = std.bytes.Bytes.new()
     cocoon.node.push_json(mut out, s.node())
     let n: cocoon.node.Node = cocoon.node.from_json(out.view_of()) catch { _ => .Null }

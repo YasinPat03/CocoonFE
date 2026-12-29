@@ -49,6 +49,17 @@ After the library moved to the bottom screen, with a small library:
 | Library screen while moving around (12 presses, one run) | 213 frames, none dropped |
 | CPU and frames drawn once left alone (8 seconds) | 0% and 0 |
 
+After the second restyle (29 December 2026), with stickers, full-screen game art and themes, and the same small library:
+
+| | BloodyCocoon |
+|---|---:|
+| Cold start until Android's first frame (median of 5) | 259 ms, range 223-277 |
+| Memory, both screens (PSS, one reading) | 135 MB |
+| Moving around (12 presses, one run, both screens) | 164 frames, none dropped |
+| CPU and frames drawn once left alone (6 seconds) | about 0% and 0 |
+
+Memory went up by about 50 MB because both screens now hold much more artwork. The APK grew from 3.0 to 3.7 MB. The emulator figures in the section above are from before this restyle.
+
 Whole-program optimisation (`--lto full`) and building for size (`--opt s`) gave the same startup time and CPU within the noise, so the standard build stays. 120 Hz and battery use haven't been measured yet.
 
 In the emulator with two screens and the test library, the earlier layout used 80 MB, drew nothing at rest, and used under 10 ms of CPU a minute on the Now playing screen.

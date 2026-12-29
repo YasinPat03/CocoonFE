@@ -11,9 +11,14 @@ pub fn load(root: str, path: str) -> bloody.model.Details needs { std.sys.Fs } {
     let src = std.sys.Fs.read("$root/$dir/gamelist.xml") catch { _ => [] }
     let d = find(std.text.from_utf8_lossy(src), inside)
     let name = if bloody.catalogue.seek_last(inside, "/") is .Some(cut) { std.text.show(inside[cut + 1..]) } else { inside.clone() }
-    let places = ["$root/$dir", "${bloody.library.SCRAPED}/$dir"]
-    d.fanart = picture(places, ["fanart", "fanarts", "screenshots", "titlescreens"], name)
-    d.logo = picture(places, ["marquees", "wheel", "logos"], name)
+    let places = ["$root/$dir", "${bloody.library.SCRAPED}/$dir", "${bloody.theme.COCOON}/downloaded_media/$dir"]
+    d.fanart = picture(places, ["fanart", "fanarts", "hero"], name)
+    d.logo = picture(places, ["marquees", "wheel", "logos", "logo"], name)
+    for kind in ["screenshots", "titlescreens", "screenshot_title", "screenshot_gameplay"] {
+        let shot = picture(places, [kind.clone()], name)
+        if !shot.is_empty() { d.shots.push(shot) }
+    }
+    if d.fanart.is_empty() && !d.shots.is_empty() { d.fanart = d.shots[0].clone() }
     d
 }
 

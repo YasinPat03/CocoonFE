@@ -26,6 +26,11 @@ pub struct Saved {
     pub mute: bool = false
     /// Swaps A with B and X with Y.
     pub flip: bool = false
+    /// Sends the buddy away.
+    pub alone: bool = false
+    pub music: bool = false
+    /// The sticker on a game.
+    pub stickers: Vec<Choice> = []
     /// The home screen at each zoom level that was changed. The first one is where the others start from.
     pub boards: Vec<bloody.board.Board> = []
     pub sort: Sort = .Name
@@ -110,6 +115,17 @@ pub fn Saved.show_on(mut s: Saved, of: str, screen: str) {
     s.screens.push(Choice { of: of.clone(), player: screen.clone() })
 }
 
+/// The sticker the person put on a game, or empty.
+pub fn Saved.sticker(s: Saved, of: str) -> str {
+    for c in s.stickers { if c.of == of { return c.player.clone() } }
+    ""
+}
+
+pub fn Saved.stick(mut s: Saved, of: str, sticker: str) {
+    s.stickers.retain { c => c.of != of }
+    if !sticker.is_empty() { s.stickers.push(Choice { of: of.clone(), player: sticker.clone() }) }
+}
+
 pub fn Saved.choose(mut s: Saved, of: str, player: str) {
     s.choices.retain { c => c.of != of }
     s.choices.push(Choice { of: of.clone(), player: player.clone() })
@@ -146,6 +162,9 @@ pub fn Saved.write(s: Saved) -> Vec<u8> {
         pair("still", count(if s.still { 1 } else { 0 })),
         pair("mute", count(if s.mute { 1 } else { 0 })),
         pair("flip", count(if s.flip { 1 } else { 0 })),
+        pair("alone", count(if s.alone { 1 } else { 0 })),
+        pair("music", count(if s.music { 1 } else { 0 })),
+        pair("stickers", .List([.Map([pair("of", .Text(c.of.clone())), pair("sticker", .Text(c.player.clone()))]) for c in s.stickers])),
         pair("boards", .List([.Map([pair("columns", count(b.columns)), pair("items", .List([place(i) for i in b.items]))]) for b in s.boards])),
         pair("sort", .Text(match s.sort { .Name => "name", .Recent => "recent", .Most => "most" })),
         pair("favourites", words(s.favourites)),
@@ -181,6 +200,13 @@ pub fn read(bytes: [u8]) -> Option<Saved> {
     s.still = number(n, "still") == 1
     s.mute = number(n, "mute") == 1
     s.flip = number(n, "flip") == 1
+    s.alone = number(n, "alone") == 1
+    s.music = number(n, "music") == 1
+    for c in n.items_at("stickers") {
+        let name = bloody.catalogue.text(c, "sticker")
+        // One that a later version left out.
+        if bloody.stickers.known(name) { s.stick(bloody.catalogue.text(c, "of"), name) }
+    }
     s.rows = std.num.min<u64>(number(n, "rows"), 5)
     for b in n.items_at("boards") {
         let board = bloody.board.Board { columns: number(b, "columns"), items: [] }
@@ -268,9 +294,53 @@ test "keeps everything through a write and a read" {
     s.choose("gba", "one")
     s.choose("gba", "two")
     s.show_on("gba", "small")
+    s.stick("a", "crown")
+    s.stick("a", "rocket")
+    s.stick("b", "crown")
+    s.stick("b", "")
     s.running = .Some(Running { key: "z", since: 5 })
     let bytes = s.write()
     let .Some(back) = read(bytes) else { assert false; return }
-    assert back.write() == bytes && back.still && back.flip && !back.mute && back.columns == 7 && back.accent == "Sky" && back.screen("gba") == .Some("small") && back.boards[0].items.len() == 10 && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
+    assert back.write() == bytes && back.sticker("a") == "rocket" && back.stickers.len() == 1 && back.still && back.flip && !back.mute && back.columns == 7 && back.accent == "Sky" && back.screen("gba") == .Some("small") && back.boards[0].items.len() == 10 && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
     assert read(b"nope") is .None
+}
+
+
+/// "00:04", or "12:04 AM" where people count to twelve.
+pub fn clock(now: u64, tz: i64, half: bool) -> str {
+    let t = std.num.max<i64>(now.to_i64() + tz, 0).to_u64() % 86400
+    let h = t / 3600
+    let mi = t % 3600 / 60
+    let tail = "${if mi < 10 { "0" } else { "" }}$mi"
+    if half { "${if h % 12 == 0 { 12 } else { h % 12 }}:$tail ${if h < 12 { "AM" } else { "PM" }}" } else { "${if h < 10 { "0" } else { "" }}$h:$tail" }
+}
+
+pub const DAYS: [str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"]
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+    "November", "December"]
+
+/// Days since 1970 as text: "Mon 28 December", or "Mon, December 28".
+pub fn date(day: u64, month_first: bool) -> str {
+    let z = day + 719468
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let month = MONTHS[if mp < 10 { mp + 2 } else { mp - 10 }]
+    if month_first { "${DAYS[day % 7]}, $month $d" } else { "${DAYS[day % 7]} $d $month" }
+}
+
+/// The month of a day since 1970, from 1.
+pub fn month_of(day: u64) -> u64 {
+    let doe = (day + 719468) % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let mp = (5 * (doe - (365 * yoe + yoe / 4 - yoe / 100)) + 2) / 153
+    if mp < 10 { mp + 3 } else { mp - 9 }
+}
+
+test "tells the time and date the way the device does" {
+    assert clock(240, 0, true) == "12:04 AM" && clock(240, 0, false) == "00:04" && clock(46800, 0, true) == "1:00 PM"
+    assert date(20816, true) == "Tue, December 29" && date(20816, false) == "Tue 29 December"
+    assert date(0, false) == "Thu 1 January" && month_of(0) == 1 && month_of(364) == 12
 }

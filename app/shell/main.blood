@@ -36,7 +36,7 @@ const SIDE: i32 = 18
 const SAID: i32 = 19
 
 /// Pictures kept on the GPU. The host holds 16 MiB in all.
-const PICTURES: u64 = 44
+const PICTURES: u64 = 160
 const PICTURE_PX: u64 = 256
 
 struct Live {
@@ -51,6 +51,8 @@ struct Live {
     moving: bool = false
     /// Where the Activity last put other apps' widgets.
     placed: str = ""
+    /// The theme's sounds and music as the Activity last heard.
+    tune: str = "\n"
     /// Where the Activity was last told the library is.
     place: str = ""
     /// What the second screen was last sent, or the path of the description it has.
@@ -87,8 +89,8 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, sti
         live.surface.inner.window.prefer(if still { .Instant } else { .Full })
         if !live.fonts {
             live.fonts = true
-            for f in [(ui.FACE_REGULAR, "Poppins-Regular"), (ui.FACE_MEDIUM, "Poppins-Medium"), (ui.FACE_SEMIBOLD, "Poppins-SemiBold"),
-                (ui.FACE_BOLD, "Poppins-Bold"), (ui.FACE_USER, "icons")] {
+            for f in [(ui.FACE_REGULAR, "Nunito-Regular"), (ui.FACE_MEDIUM, "Nunito-Medium"), (ui.FACE_SEMIBOLD, "Nunito-SemiBold"),
+                (ui.FACE_BOLD, "Nunito-Bold"), (ui.FACE_USER, "icons")] {
                 let _ = ui.android.font(handle, f.0, "${f.1}.ttf", 0, false)
             }
         }
@@ -183,6 +185,12 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
         l.moving = moving
         send(.Map([pair("do", .Text("motion")), pair("on", .Bool(moving))]))
     }
+    let look = m.look()
+    let tune = "${look.sounds}\n${if m.saved.music && !m.away && m.saved.running is .None { look.music } else { "" }}"
+    if m.ready && tune != l.tune {
+        l.tune = tune
+        send(.Map([pair("do", .Text("tune")), pair("sounds", .Text(look.sounds.clone())), pair("music", .Text(if m.saved.music && !m.away && m.saved.running is .None { look.music.clone() } else { "" }))]))
+    }
     let spots: Vec<cocoon.node.Node> = []
     let placed = ""
     for x in m.app_widgets() {
@@ -228,6 +236,10 @@ priv fn Live.themes(mut l: Live) needs { std.sys.Fs } {
         if !e.name.ends_with(".json") { continue }
         if bloody.theme.read(read("$THEMES/${e.name}"), THEMES) is .Some(t) { l.app.m.themes.push(t) }
     }
+    for e in std.sys.Fs.list("${bloody.theme.COCOON}/themes") catch { _ => [] } {
+        let dir = "${bloody.theme.COCOON}/themes/${e.name}"
+        if bloody.theme.read_cocoon(read("$dir/theme.json"), dir) is .Some(t) { l.app.m.themes.push(t) }
+    }
 }
 
 /// Reads the description of the game on the second screen.
@@ -240,7 +252,9 @@ priv fn Live.describe(mut l: Live) needs { std.sys.Fs } {
 /// Asks for the pictures on screen that aren't loaded.
 priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
     let _ = handle
-    let need: Vec<(str, u64)> = []
+    // Until it has heard from the Activity, a window doesn't know which of the two it is.
+    if !l.app.second && l.app.m.now == 0 { return }
+    let need: Vec<(str, u64)> = l.app.prints()
     if l.app.second || l.app.m.away {
         let x = if l.app.second { l.app.side.clone() } else { l.app.m.side() }
         if !x.art.is_empty() {
@@ -248,18 +262,25 @@ priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
             need.push((x.art.clone(), 512))
         }
         if !x.playing && l.app.second && x.path == l.described {
-            need.push((l.app.about.fanart.clone(), 960))
-            need.push((l.app.about.logo.clone(), 512))
+            need.push((l.app.about.fanart.clone(), 1440))
+            need.push((l.app.about.logo.clone(), 800))
+            if x.peek > 0 && !l.app.about.fanart.is_empty() { need.push(("blur:${l.app.about.fanart}", 24)) }
+            if x.peek == 2 { for i in 0..std.num.min<u64>(l.app.about.shots.len(), 2) { need.push((l.app.about.shots[i].clone(), 512)) } }
         }
+        if !x.playing && x.key.is_empty() { need.push((x.theme.top.clone(), 960)) }
         for r in x.recent { need.push((r.art.clone(), PICTURE_PX)) }
         l.ask(need)
         return
     }
     let t = l.app.m.look()
-    if !t.wallpaper.is_empty() { need.push((t.wallpaper.clone(), 960)) }
+    let wall = if l.app.m.low() || t.top.is_empty() { t.wallpaper.clone() } else { t.top.clone() }
+    if !wall.is_empty() { need.push((wall, 960)) }
     if l.app.m.on_home() { for path in l.app.m.home_pictures() { need.push((path.clone(), if path.contains("/files/pins/") { 512 } else { PICTURE_PX })) } } else {
         let (first, end) = l.app.m.shown()
-        for i in first..end { need.push((l.app.m.games[l.app.m.items[i]].art.clone(), PICTURE_PX)) }
+        for i in first..end {
+            let g = l.app.m.games[l.app.m.items[i]]
+            need.push((bloody.shell.view.framed(t, g.art, l.app.m.platforms[g.platform].id), PICTURE_PX))
+        }
     }
     if l.app.m.info is .Some(i) {
         let art = l.app.m.games[i.game].art.clone()
@@ -317,14 +338,14 @@ priv fn read(path: str) -> Vec<u8> needs { std.sys.Fs } {
 priv fn button(code: u8) -> Option<bloody.model.Button> {
     match code {
         0 => .Some(.Up), 1 => .Some(.Down), 2 => .Some(.Left), 3 => .Some(.Right), 4 => .Some(.Accept), 5 => .Some(.Back)
-        6 => .Some(.Menu), 7 => .Some(.Mark), 8 => .Some(.Info), 9 => .Some(.Prev), 10 => .Some(.Next), 11 => .Some(.Search)
+        6 => .Some(.Menu), 7 => .Some(.Mark), 8 => .Some(.Arrange), 9 => .Some(.Prev), 10 => .Some(.Next), 11 => .Some(.Info)
         _ => .None
     }
 }
 
 /// The button in the same place on a pad with the letters the other way round.
 priv fn swapped(b: bloody.model.Button) -> bloody.model.Button {
-    match b { .Accept => .Back, .Back => .Accept, .Mark => .Info, .Info => .Mark, _ => b }
+    match b { .Accept => .Back, .Back => .Accept, .Mark => .Arrange, .Arrange => .Mark, _ => b }
 }
 
 priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
@@ -352,6 +373,8 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         l.app.m.night = bloody.catalogue.text(n, "night") == "True"
         l.app.m.other = bloody.catalogue.text(n, "other")
         l.app.m.drives = bloody.catalogue.text(n, "drives")
+        l.app.m.half = bloody.catalogue.text(n, "half") == "True"
+        l.app.m.month_first = bloody.catalogue.text(n, "month_first") == "True"
         let was = l.app.m.granted
         l.app.m.granted = bloody.catalogue.text(n, "granted") == "True"
         if code == START { l.start(bloody.catalogue.text(n, "home")); l.app.m.resume = bloody.catalogue.text(n, "place") }

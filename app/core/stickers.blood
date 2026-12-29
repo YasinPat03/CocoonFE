@@ -1,0 +1,37 @@
+/// The stickers in assets, in the order of the sticker book. stickers/make.py writes this file.
+namespace bloody.stickers
+
+pub const ALL: [str; 105] = [
+    "double_hearts", "heart_burst", "solid_star", "star_outline", "sparkle_four", "lightning_bolt", "sun_burst", "puffy_cloud",
+    "flower_red", "flower_yellow", "crown", "trophy", "party_popper", "rocket", "checkmark", "question_mark",
+    "exclamation_mark", "crescent_moon", "speech_bubble", "paper_plane", "map_pin", "game_coin", "game_coin_stack", "game_mint_gem",
+    "game_xp_badge", "game_reward_chest", "game_coral_key", "chess_knight", "ludo_die", "crt_monitor", "floppy_disk", "cassette",
+    "vinyl_record", "headphones", "music_notes", "electric_guitar", "instant_camera", "flame_cat", "popcorn_cat", "dumpling_cat",
+    "juice_box_cat", "sleepy_fox", "snail", "butterfly", "winter_robin", "baby_squid", "flapjack_octopus", "red_octopus",
+    "red_crab", "sea_turtle", "seahorse", "dolphin", "pink_jellyfish", "striped_fish", "starfish", "pizza",
+    "burger", "french_fries", "ramen_bowl", "onigiri", "fried_egg", "strawberry", "glazed_donut", "soft_serve_cone",
+    "iced_coffee", "hot_cocoa", "mushroom", "potted_cactus", "monstera_leaf", "football", "table_tennis", "crayon_box",
+    "school_backpack", "snowman", "snowflake", "bobble_hat", "knitted_mitten", "ice_skate", "wooden_sled", "pixels_beret",
+    "pixels_headphones", "pixels_ball_cap", "pixels_beanie", "pixels_shades", "pixels_cat_ears", "pixels_sprout", "pixels_crown", "pixels_goggles",
+    "pixels_bucket_hat", "pixels_grump", "pixels_tilted_nap", "bauhaus_dizzy", "bauhaus_clover", "bauhaus_cuppa", "bauhaus_fizz", "bauhaus_frill",
+    "bauhaus_pip", "bauhaus_torch", "bauhaus_prong", "bauhaus_slink", "bauhaus_plop", "bauhaus_flare", "bauhaus_glint", "bauhaus_nova",
+    "bauhaus_streak",
+]
+
+pub fn known(name: str) -> bool {
+    for s in ALL { if s == name { return true } }
+    false
+}
+
+/// "bauhaus_slink" is "Slink". The two packs with a name in front are the ones with eyes.
+pub fn name(sticker: str) -> str {
+    let s = sticker.clone()
+    for pack in ["pixels_", "bauhaus_", "game_"] { if s.starts_with(pack) { s = std.text.show(s[pack.len()..]) } }
+    if s.is_empty() { return "" }
+    "${std.text.upper(std.text.show(s[..1]))}${std.text.show(s[1..]).replace("_", " ")}"
+}
+
+test "stickers have names people can read" {
+    assert name("game_mint_gem") == "Mint gem" && name("bauhaus_slink") == "Slink" && name("") == ""
+    assert known("crown") && !known("Crown")
+}

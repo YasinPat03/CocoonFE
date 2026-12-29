@@ -113,6 +113,7 @@ public final class MainActivity extends Activity {
         current = new WeakReference<>(this);
         widgets = new Widgets(this);
         sounds = new Sounds(this);
+        Press.open(getAssets());
         touch = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
                 if (from != null && Math.abs(to.getX() - from.getX()) > 80 && Math.abs(vx) > Math.abs(vy) * 1.5f) {
@@ -327,6 +328,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        sounds.heard(true);
         widgets.start();
     }
 
@@ -335,6 +337,7 @@ public final class MainActivity extends Activity {
         // Leaving for something other than a game, or for sleep, gives the other screen back.
         Beside there = Beside.current.get();
         if (there != null && playing == NOWHERE && !asking && getSystemService(PowerManager.class).isInteractive()) there.finish();
+        sounds.heard(false);
         super.onStop();
     }
 
@@ -540,6 +543,9 @@ public final class MainActivity extends Activity {
         Display other = otherDisplay();
         put(o, "other", other == null ? "" : (inches(other) > inches(here())) != lower ? "large" : "small");
         put(o, "granted", granted());
+        put(o, "half", !android.text.format.DateFormat.is24HourFormat(this));
+        char[] order = android.text.format.DateFormat.getDateFormatOrder(this);
+        put(o, "month_first", order[0] == 'M');
         put(o, "online", getSystemService(ConnectivityManager.class).getActiveNetwork() != null);
         put(o, "drives", drives());
         put(o, "night", (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
@@ -596,6 +602,7 @@ public final class MainActivity extends Activity {
                     break;
                 }
                 case "sound": a.sounds.play(c.optString("name")); break;
+                case "tune": a.pictures.execute(() -> a.sounds.wear(c.optString("sounds"), c.optString("music"))); break;
                 case "place": a.place = c.optString("at"); a.busy = c.optBoolean("busy"); break;
                 case "swap": a.runOnUiThread(a::swap); break;
                 case "apps": a.pictures.execute(() -> a.apps(c.optJSONArray("list"))); break;

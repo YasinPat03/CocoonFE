@@ -37,7 +37,8 @@ test "moves through pages and stops at the ends" {
     // Down stays on the page; Right off its edge lands on the same row of the next one, and Left comes back.
     m.press(.Down)
     m.press(.Down)
-    assert m.sel == 15
+    assert m.sel == 15 && m.bar is .Some(_)
+    m.press(.Up)
     m.sel = 4
     m.press(.Right)
     assert m.sel == 10
@@ -50,14 +51,18 @@ test "moves through pages and stops at the ends" {
     assert m.sel == 22
 }
 
-test "Up from the top row reaches the tabs, and Down comes back" {
+test "Down from the last row reaches the bar, and Up comes back" {
     let m = library(12)
     m.sel = 2
-    m.press(.Up)
-    assert m.bar == .Some(1) && m.sel == 2
     m.press(.Down)
-    assert m.bar is .None && m.section == 1 && m.sel == 2
+    assert m.bar is .None && m.sel == 7
+    m.press(.Down)
+    assert m.bar == .Some(1) && m.sel == 7
+    m.press(.Down)
+    assert m.bar == .Some(1)
     m.press(.Up)
+    assert m.bar is .None && m.section == 1 && m.sel == 7
+    m.press(.Down)
     m.press(.Left)
     assert m.bar == .Some(0) && m.section == 0
     m.press(.Left)
@@ -73,15 +78,115 @@ test "Up from the top row reaches the tabs, and Down comes back" {
     m.press(.Prev)
     m.press(.Prev)
     assert m.section == m.tabs()[m.tabs().len() - 1]
+    // A last page that isn't full, and a home screen, have a way down too.
+    m.go(1)
+    m.sel = 11
+    m.press(.Down)
+    assert m.bar is .Some(_)
+    m.go(0)
+    m.bar = .None
+    for _ in 0..9 { m.press(.Down) }
+    assert m.bar == .Some(0)
+}
+
+priv fn below(n: u64) -> bloody.model.Model {
+    let m = library(n)
+    m.width = 640.0
+    m.height = 480.0
+    m.other = "large"
+    m
 }
 
 test "says what the buttons do, with the letters on them" {
-    let m = library(3)
-    assert m.hints() == [("A", "Play"), ("B", "Home"), ("X", "Details"), ("Y", "Options"), ("Start", "Menu")]
-    m.act(.Flip)
-    assert m.hints()[0].0 == "B" && m.hints()[1].0 == "A"
+    let m = below(3)
+    assert m.hints() == [("Select", "Info")]
     m.press(.Mark)
-    assert m.menus.len() == 1 && m.hints() == [("B", "Choose"), ("A", "Back")]
+    assert m.menus.len() == 1 && m.hints() == [("A", "Choose"), ("B", "Back")]
+    m.press(.Back)
+    m.act(.Flip)
+    m.press(.Mark)
+    assert m.hints()[0].0 == "B" && m.hints()[1].0 == "A"
+}
+
+test "Select goes through the facts while the games stay" {
+    let m = below(23)
+    assert m.side().peek == 0
+    m.press(.Info)
+    assert m.peek == .Some(0) && m.info is .None && m.busy() && m.side().peek == 1
+    m.press(.Right)
+    assert m.sel == 1 && m.side().peek == 1 && m.side().key == "gba/1.gba"
+    m.press(.Info)
+    m.press(.Info)
+    assert m.peek == .Some(2) && m.side().week.len() == 7
+    m.press(.Info)
+    assert m.peek is .None
+    m.said("peek1", "gba/1.gba")
+    assert m.peek == .Some(1)
+    let place = m.section
+    m.press(.Back)
+    assert m.peek is .None && m.section == place
+    // Opening one that isn't here goes to it.
+    m.go(0)
+    m.act(.Open(17))
+    assert m.current() == .Some(17) && m.peek == .Some(0) && m.section == 1
+}
+
+test "X picks up at home and sorts elsewhere" {
+    let m = below(9)
+    m.press(.Arrange)
+    assert m.saved.sort is .Recent && m.toast == "Sorted by last played"
+    m.go(0)
+    m.press(.Arrange)
+    assert m.edit is .Some(e) && !e.size
+    m.press(.Arrange)
+    assert m.edit is .Some(e) && e.size
+    m.press(.Back)
+    assert m.edit is .None && m.saved.boards.is_empty()
+}
+
+test "a sticker goes on a game and comes off again" {
+    let m = below(3)
+    m.press(.Mark)
+    while !(m.menus[0].rows[m.menus[0].at].act is .Book(_)) { m.press(.Down) }
+    m.press(.Accept)
+    assert m.menus.len() == 2 && m.menus[1].book && m.menus[1].rows.len() == bloody.stickers.ALL.len() + 1
+    m.press(.Up)
+    m.press(.Left)
+    assert m.menus[1].at == 0
+    m.press(.Down)
+    m.press(.Right)
+    assert m.menus[1].at == 9
+    m.press(.Next)
+    m.press(.Prev)
+    assert m.menus[1].at == 9
+    m.press(.Accept)
+    assert m.menus.is_empty() && m.saved.sticker("gba/0.gba") == bloody.stickers.ALL[8] && m.side().sticker == bloody.stickers.ALL[8]
+    m.act(.Book("gba/0.gba"))
+    assert m.menus[0].at == 9
+    m.menus[0].at = 0
+    m.press(.Accept)
+    assert m.saved.sticker("gba/0.gba").is_empty()
+}
+
+test "the game played most wears a crown, and ten hours earn a trophy" {
+    let m = library(4)
+    for x in [(0u64, 3000u64), (1, 40000), (2, 90000)] { m.saved.stats.push(bloody.store.Stat { key: "gba/${x.0}.gba", plays: 1, secs: x.1, last: 5 }) }
+    assert m.badge(0).is_empty() && m.badge(1) == "trophy" && m.badge(2) == "crown" && m.badge(3).is_empty()
+}
+
+test "asks before deleting a folder" {
+    let m = library(3)
+    m.saved.folders.push(bloody.store.Folder { name: "RPGs", games: ["gba/1.gba"] })
+    m.refresh()
+    m.act(.SureDrop(0))
+    assert m.menus[0].title == "Delete RPGs?" && m.menus[0].at == 0 && m.mood() == "wink"
+    m.press(.Accept)
+    assert m.saved.folders.len() == 1 && m.menus.is_empty()
+    m.act(.SureDrop(0))
+    m.press(.Down)
+    assert m.mood() == "yikes"
+    m.press(.Accept)
+    assert m.saved.folders.is_empty()
 }
 
 /// Presses a button and says which sound it made.
@@ -127,20 +232,17 @@ test "a view that starts over goes back to its place" {
     assert n.section == 1 && n.sel == 17
 }
 
-test "on the small screen the grid fills it, twelve to a page" {
-    let m = library(30)
+test "on the small screen the grid fills it, fifteen to a page" {
+    let m = below(30)
     m.saved.columns = 0
-    m.width = 640.0
-    m.height = 480.0
-    m.other = "large"
     let g = m.grid()
-    assert m.low() && g.cols == 4 && g.rows == 3
-    assert g.x >= 14.0 && g.x + (g.cell + g.gap) * 4.0 - g.gap <= 626.0
-    assert g.y >= 66.0 && g.y + (g.cell + g.gap) * 3.0 - g.gap <= 440.0
+    assert m.low() && g.cols == 5 && g.rows == 3 && g.cell > 95.0
+    assert g.x >= 14.0 && g.x + (g.cell + g.gap) * 5.0 - g.gap <= 626.0
+    assert g.y >= 16.0 && g.y + (g.cell + g.gap) * 3.0 - g.gap <= 393.0
     m.go(0)
     let (items, spots) = m.board()
     assert items.len() == spots.len() && spots[0].w == 2
-    for x in spots { assert x.x + x.w <= 4 && x.y + x.h <= 3 }
+    for x in spots { assert x.x + x.w <= 5 && x.y + x.h <= 3 }
 }
 
 test "plays with the installed player and records the session" {
@@ -207,20 +309,35 @@ test "a console folder opens its games" {
     assert m.sections[m.section] is .Platform(0)
 }
 
-test "settings turn pages and keep their place" {
+test "settings turn pages, change values in place and keep their place" {
     let m = library(2)
     m.act(.Settings)
+    m.press(.Next)
+    assert m.menus[0].page == .Some(1) && m.menus[0].rows[0].note == "5"
     m.press(.Right)
-    assert m.menus[0].page == .Some(1)
-    m.press(.Accept)
-    assert m.menus.len() == 1 && m.menus[0].rows[0].note == "4 columns"
+    assert m.menus.len() == 1 && m.menus[0].rows[0].note == "6"
     m.press(.Left)
+    m.press(.Left)
+    assert m.menus[0].rows[0].note == "4"
+    m.press(.Down)
+    m.press(.Left)
+    assert m.saved.rows == 5 && m.menus[0].at == 1
+    m.press(.Right)
+    assert m.saved.rows == 0
+    m.press(.Prev)
     m.press(.Down)
     m.press(.Accept)
     m.press(.Down)
     m.press(.Accept)
     m.press(.Back)
     assert m.look().accent == bloody.theme.ACCENTS[0].1 && m.menus[0].rows[1].note == "Mint" && m.menus[0].at == 1
+    m.press(.Left)
+    assert m.saved.accent.is_empty()
+    m.press(.Down)
+    m.press(.Right)
+    assert m.saved.still && m.menus[0].rows[2].look == .Off
+    m.other = "large"
+    assert m.side().kind == "settings:0" && m.side().title == "Moving background" && !m.side().note.is_empty()
 }
 
 test "a page has the rows asked for, and scrolling keeps the selection in view" {
@@ -296,7 +413,7 @@ test "a long press finds the tile under the finger" {
 }
 
 test "every button is safe on an empty library and in every menu" {
-    let all: [bloody.model.Button; 12] = [.Up, .Down, .Left, .Right, .Accept, .Back, .Menu, .Mark, .Info, .Prev, .Next, .Search]
+    let all: [bloody.model.Button; 12] = [.Up, .Down, .Left, .Right, .Accept, .Back, .Menu, .Mark, .Arrange, .Prev, .Next, .Info]
     for n in [0u64, 1u64, 23u64] {
         let m = library(n)
         let seed: u64 = 7
@@ -306,7 +423,8 @@ test "every button is safe on an empty library and in every menu" {
             if seed % 41 == 0 { m.saved.layout = [bloody.store.Layout.Pages, .Scroll, .Row, .Flow][seed / 41 % 4] }
             m.other = ["", "small", "large"][seed / 41 % 3].clone()
             let beside = m.side()
-            if seed % 97 == 0 { m.said(["play", "info", "favourite", "screen"][seed / 97 % 4], beside.key.clone()) }
+            if seed % 97 == 0 { m.said(["play", "info", "favourite", "screen", "peek1"][seed / 97 % 5], beside.key.clone()) }
+            assert !m.mood().is_empty()
             let _ = m.app_widgets()
             let _ = m.home_pictures()
             m.width = if seed % 3 == 0 { 320.0 } else { 960.0 }
@@ -400,4 +518,44 @@ test "the folder picker reaches memory cards and comes back" {
     assert m.menus[0].rows[0].note == "SD card"
     m.browsed("/storage/1234-ABCD/roms", [])
     assert [r.label.clone() for r in m.menus[0].rows] == ["Use this folder", "Up"] && m.menus[0].rows[0].note == "roms"
+}
+
+test "finds games while the name is being typed" {
+    let m = library(12)
+    m.go(1)
+    m.act(.Search)
+    assert m.keys is .Some(_) && m.busy()
+    for at in [(4u64, 2u64), (0, 2), (6, 3), (2, 1)] { m.on(.Key { x: at.0, y: at.1 }) }
+    m.press(.Mark)
+    assert m.items.len() == 12
+    m.on(.Key { x: 0, y: 0 })
+    assert m.items == [1, 10, 11] && m.side().title == "game 1" && m.side().note == "3 games"
+    m.press(.Back)
+    assert m.items.len() == 12 && m.keys is .Some(_)
+    // Done keeps what was found.
+    m.on(.Key { x: 1, y: 0 })
+    m.press(.Menu)
+    assert m.keys is .None && m.items == [2] && m.sections[m.section] is .Found(_)
+    // Rubbing everything out goes back to where the search began, and once more closes the keyboard.
+    m.act(.Search)
+    m.on(.Key { x: 0, y: 1 })
+    m.press(.Back)
+    assert m.found.is_empty() && m.sections[m.section] is .All
+    m.press(.Back)
+    assert m.keys is .None
+}
+
+test "names a folder with a capital, and keeps the ends of the keyboard together" {
+    let m = library(3)
+    m.act(.NewFolder(0))
+    m.on(.Key { x: 3, y: 1 })
+    m.on(.Key { x: 9, y: 1 })
+    m.press(.Down)
+    m.press(.Down)
+    m.press(.Down)
+    m.press(.Left)
+    assert m.keys is .Some(k) && k.y == 4 && k.x == 6 && k.text == "Rp"
+    m.press(.Right)
+    m.press(.Accept)
+    assert m.saved.folders[0].name == "Rp" && m.keys is .None
 }

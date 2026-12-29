@@ -17,6 +17,15 @@ pub struct Theme {
     pub dark: bool
     /// A picture behind everything, or empty.
     pub wallpaper: str = ""
+    /// The same for the large screen of two.
+    pub top: str = ""
+    /// Folders of an installed Cocoon theme, or empty: console pictures, frames for covers, sounds and music.
+    pub icons: str = ""
+    pub frames: str = ""
+    pub sounds: str = ""
+    pub music: str = ""
+    /// How round tiles are, as a part of their side.
+    pub round: f32 = 0.22
 }
 
 priv fn light() -> Theme {
@@ -95,6 +104,67 @@ pub fn read(bytes: [u8], dir: str) -> Option<Theme> {
         dark: base.dark
         wallpaper: if picture.is_empty() || picture.contains("/") { "" } else { "$dir/$picture" }
     })
+}
+
+/// Where Cocoon keeps the themes a person installed. They are read from there and never copied.
+pub const COCOON: str = "/storage/emulated/0/Cocoon"
+
+/// "#RRGGBB", with or without an opacity, or "rgba(…)" in a Cocoon theme.
+priv fn colour(n: cocoon.node.Node, key: str, other: u32) -> u32 {
+    let s = bloody.catalogue.text(n, key)
+    if s.len() == 9 { s = std.text.show(s[..7]) }
+    hex(s) ?? other
+}
+
+/// How bright a colour looks, up to 2550.
+priv fn light_of(c: u32) -> u32 { ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255) }
+
+priv fn picture(dir: str, file: str) -> str { if file.is_empty() || file.contains("/") { "" } else { "$dir/wallpapers/$file" } }
+
+/// Reads the theme.json of a theme made for Cocoon. `dir` is its folder.
+pub fn read_cocoon(bytes: [u8], dir: str) -> Option<Theme> {
+    let n = cocoon.node.from_json(bytes) catch { _ => return .None }
+    let name = bloody.catalogue.text(n, "name")
+    let .Some(c) = n.find("color_scheme") else { return .None }
+    if name.is_empty() { return .None }
+    let is_dark = bloody.catalogue.text(n, "theme_mode") != "light"
+    let base = if is_dark { dark() } else { light() }
+    let back = colour(c, "background_gradient_start", base.back)
+    let text = colour(c, "text_primary", base.text)
+    let panel = colour(c, "card_gradient_start", base.panel)
+    // Black cards on black need something to tell them apart.
+    let far = if light_of(panel) > light_of(back) { light_of(panel) - light_of(back) } else { light_of(back) - light_of(panel) }
+    if far < 100 { panel = if is_dark { mix(panel, text, 26) } else { 0xFFFFFF } }
+    let accent = colour(c, "accent_gradient_start", base.accent)
+    let t = Theme { name, back, back2: colour(c, "background_gradient_end", base.back2), panel, inset: mix(panel, text, 40), text
+        // Some are too faint for small words.
+        dim: mix(colour(c, "text_secondary", base.dim), text, 70), accent, accent2: colour(c, "accent_gradient_end", mix(accent, 0, 48)), dark: is_dark }
+    t.wallpaper = picture(dir, bloody.catalogue.text(n, "wallpaper_external"))
+    t.top = picture(dir, bloody.catalogue.text(n, "wallpaper_main"))
+    for a in n.items_at("asset_refs") {
+        let id = bloody.catalogue.text(a, "id")
+        if id.is_empty() || id.contains("/") || id.contains("|") { continue }
+        match bloody.catalogue.text(a, "category") {
+            "smart_folders" => t.icons = "$COCOON/assets/smart_folders/$id/smart_folders"
+            "icon_overlays" => t.frames = "$COCOON/assets/icon_overlays/$id/icon_overlays"
+            "sounds" => t.sounds = "$COCOON/assets/sounds/$id/sounds"
+            "music" => t.music = "$COCOON/assets/music/$id/music"
+            _ => {}
+        }
+    }
+    if n.find("settings") is .Some(s) {
+        let round = std.num.parse_f64(bloody.catalogue.text(s, "icon_roundness")) ?? 0.22
+        if round >= 0.0 && round <= 0.5 { t.round = round.to_f32() }
+    }
+    .Some(t)
+}
+
+test "reads a theme made for Cocoon" {
+    let src = "{\"name\":\"W\",\"theme_mode\":\"oled\",\"color_scheme\":{\"background_gradient_start\":\"#000000\",\"card_gradient_start\":\"#00000066\",\"text_primary\":\"#FFFFFF\",\"accent_gradient_start\":\"#90BDF8\"},\"settings\":{\"icon_roundness\":0.325},\"wallpaper_external\":\"e.png\",\"wallpaper_main\":\"../m.png\",\"asset_refs\":[{\"id\":\"w-1\",\"category\":\"sounds\"},{\"id\":\"../x\",\"category\":\"music\"}]}"
+    let .Some(t) = read_cocoon(std.bytes.of_str(src), "/c/w") else { assert false; return }
+    assert t.dark && t.accent == 0x90BDF8 && t.panel != t.back && t.round > 0.32 && t.round < 0.33
+    assert t.wallpaper == "/c/w/wallpapers/e.png" && t.top.is_empty() && t.sounds == "$COCOON/assets/sounds/w-1/sounds" && t.music.is_empty()
+    assert read_cocoon(b"{\"name\":\"x\"}", "/c") is .None
 }
 
 test "a theme file fills in from Dark" {

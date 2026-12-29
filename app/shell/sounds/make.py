@@ -46,6 +46,9 @@ SOUNDS = {
     "tab": mix(tone(0, note("G5"), 0.07, 0.26, 5), tone(0.03, note("D6"), 0.10, 0.24, 5)),
     "ok": mix(tone(0, note("A5"), 0.07, 0.28, 4), tone(0.05, note("E6"), 0.16, 0.30, 5)),
     "open": mix(tone(0, note("E5"), 0.06, 0.22, 4), tone(0.035, note("A5"), 0.07, 0.24, 4), tone(0.07, note("C#6"), 0.15, 0.26, 5)),
+    # Picking something up, and putting it down again.
+    "lift": mix(tone(0, note("E5"), 0.09, 0.30, 4, bend=0.45), tone(0.05, note("E6"), 0.07, 0.16, 6)),
+    "drop": mix(tone(0, note("A5"), 0.07, 0.28, 5, bend=-0.4), tone(0.05, note("E4"), 0.10, 0.34, 6, bright=0.4)),
     "back": mix(tone(0, note("C#6"), 0.06, 0.24, 4), tone(0.045, note("F#5"), 0.13, 0.27, 5)),
     # A game is starting.
     "start": mix(tone(0, note("A5"), 0.10, 0.24, 4), tone(0.07, note("C#6"), 0.10, 0.24, 4), tone(0.14, note("E6"), 0.12, 0.26, 4),
