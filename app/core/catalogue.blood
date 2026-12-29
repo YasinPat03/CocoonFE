@@ -1,0 +1,152 @@
+/// The catalogue the tools in this repository build, as the app uses it.
+namespace bloody.catalogue
+
+pub struct Player {
+    pub id: str
+    pub name: str
+    /// Lower case, without the dot.
+    pub exts: Vec<str>
+    /// One am option a line.
+    pub args: str
+}
+
+pub struct Platform {
+    pub id: str
+    pub name: str
+    pub color: u32
+    /// The system's folder on thumbnails.libretro.com, or empty.
+    pub libretro: str
+    /// Endings the platform never takes.
+    pub ignore: Vec<str>
+    pub folders: Vec<str>
+    pub players: Vec<Player>
+}
+
+const FOLDER_COLORS: [(str, u32); 10] = [
+    ("breeze", 0x5AA9E6), ("coral", 0xF2766B), ("dawn", 0xF0A36B), ("mint", 0x5FCFA5), ("obsidian", 0x4A4E5A),
+    ("orchid", 0xC77DDB), ("slate", 0x7B8AA0), ("stormy", 0x55708C), ("sunflower", 0xE8BE45), ("wisteria", 0x8F86E0),
+]
+
+/// Folder names people use that aren't in the catalogue.
+const ALSO: [(str, str); 26] = [
+    ("sfc", "snes"), ("superfamicom", "snes"), ("famicom", "nes"), ("megadrive", "genesis"), ("md", "genesis"),
+    ("psx", "psx"), ("ps1", "psx"), ("playstation", "psx"), ("gamecube", "gc"), ("ngc", "gc"), ("3ds", "n3ds"),
+    ("ds", "nds"), ("gameboy", "gb"), ("gameboycolor", "gbc"), ("gameboyadvance", "gba"), ("sms", "mastersystem"),
+    ("gg", "gamegear"), ("dc", "dreamcast"), ("vita", "psvita"), ("pce", "tg16"), ("pcengine", "tg16"), ("arcade", "fbneo"),
+    ("megacd", "segacd"), ("32x", "sega32x"), ("wswan", "wonderswan"), ("a2600", "atari2600"),
+]
+
+/// Lower case letters and digits only, so "Game Boy" and "game-boy" are one folder.
+pub fn plain(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(std.text.lower(s)) {
+        if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' { out.push_byte(c) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Where `sub` first starts in `s`.
+pub fn seek(s: str, sub: str) -> Option<u64> { try s.find(sub) }
+
+/// Where `sub` last starts in `s`.
+pub fn seek_last(s: str, sub: str) -> Option<u64> { try s.rfind(sub) }
+
+/// The endings in a pattern the tools write: ^(.*)\.(?:a|b)$ or ^(?!..).*(?<!a|b)$. None for any other pattern.
+pub fn endings(pattern: str) -> Option<Vec<str>> {
+    for open in [r"\.(?:", "(?<!"] {
+        if bloody.catalogue.seek(pattern, open) is .Some(at) && pattern.ends_with(")$") {
+            let inner = std.text.show(pattern[at + open.len()..pattern.len() - 2])
+            return .Some([std.text.lower(e.replace(r"\.", ".")) for e in inner.split("|")])
+        }
+    }
+    if pattern.ends_with(".*$") { .Some([]) } else { .None }
+}
+
+pub fn read(bytes: [u8]) -> Vec<Platform> {
+    let doc = cocoon.node.from_json(bytes) catch { _ => return [] }
+    let all: Vec<Platform> = []
+    for p in doc.items_at("platforms") {
+        let id = text(p, "id")
+        let name = text(p, "name")
+        let folders: Vec<str> = [plain(id), plain(name)]
+        let libretro = ""
+        if p.get("scrape") is .Some(s) {
+            libretro = text(s, "libretro")
+            for key in ["libretro", "launchbox"] {
+                let f = plain(text(s, key))
+                if !f.is_empty() { folders.push(f) }
+            }
+        }
+        if p.get("extra") is .Some(x) {
+            for f in x.names_at("folderAliases") { folders.push(plain(f)) }
+        }
+        for f in p.names_at("was") { folders.push(plain(f)) }
+        for a in ALSO {
+            if a.1 == id { folders.push(a.0.clone()) }
+        }
+        let color: u32 = 0x7B8AA0
+        if p.get("cocoon") is .Some(c) {
+            let named = text(c, "folder")
+            for f in FOLDER_COLORS {
+                if f.0 == named { color = f.1 }
+            }
+        }
+        let players: Vec<Player> = []
+        for q in p.items_at("players") {
+            players.push(Player {
+                id: text(q, "id")
+                name: text(q, "name")
+                exts: endings(text(q, "acceptedFilenameRegex")) ?? []
+                args: text(q, "amStartArguments")
+            })
+        }
+        let ignore = endings(text(p, "acceptedFilenameRegex")) ?? []
+        all.push(Platform { id, name, color, libretro, ignore: move ignore, folders: move folders, players: move players })
+    }
+    all
+}
+
+pub fn text(n: cocoon.node.Node, key: str) -> str {
+    if n.find(key) is .Some(v) { v.show() } else { "" }
+}
+
+/// The platform a folder of games belongs to. An exact ID wins over any other name.
+pub fn at_folder(all: Vec<Platform>, folder: str) -> Option<u64> {
+    for i in 0..all.len() {
+        if all[i].id == folder { return .Some(i) }
+    }
+    let want = plain(folder)
+    if want.is_empty() { return .None }
+    for i in 0..all.len() {
+        if all[i].folders.contains(want) { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether `p` opens `file`. A player with no list opens nothing.
+pub fn Player.opens(p: Player, file: str) -> bool {
+    let low = std.text.lower(file)
+    for e in p.exts {
+        if low.len() > e.len() + 1 && low.ends_with(e) && low.byte(low.len() - e.len() - 1) == '.' { return true }
+    }
+    false
+}
+
+pub fn Platform.takes(p: Platform, file: str) -> bool {
+    if file.starts_with(".") { return false }
+    let low = std.text.lower(file)
+    for e in p.ignore {
+        if low.ends_with(e) { return false }
+    }
+    for q in p.players {
+        if q.opens(file) { return true }
+    }
+    false
+}
+
+test "reads the endings out of the patterns the tools write" {
+    assert endings(r"^(.*)\.(?:cso|chd|tar\.gz)$") == .Some(["cso", "chd", "tar.gz"])
+    assert endings(r"^(?!(?:\._|\.).*).*(?<!bml|TXT)$") == .Some(["bml", "txt"])
+    assert endings(r"^(?!(?:\._|\.).*).*$") == .Some([])
+    assert endings("abc") is .None
+}

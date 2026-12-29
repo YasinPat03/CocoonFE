@@ -1,0 +1,60 @@
+/// Colours for every screen. A theme file sets any of them; the rest come from Ember.
+namespace bloody.theme
+
+pub struct Theme {
+    pub name: str
+    pub back: u32
+    pub panel: u32
+    pub text: u32
+    pub dim: u32
+    pub accent: u32
+    /// A picture behind everything, or empty.
+    pub wallpaper: str = ""
+}
+
+pub fn built_in() -> Vec<Theme> {
+    [
+        Theme { name: "Ember", back: 0x1B0F16, panel: 0x2C1A24, text: 0xF7ECEF, dim: 0xB79AA6, accent: 0xF0506E },
+        Theme { name: "Midnight", back: 0x0E1320, panel: 0x1A2236, text: 0xE8EEFB, dim: 0x93A1BF, accent: 0x5B9DFF },
+        Theme { name: "Moss", back: 0x10180F, panel: 0x1D2A1B, text: 0xEAF4E6, dim: 0x9BB094, accent: 0x7BD36A },
+        Theme { name: "Paper", back: 0xF4F1EA, panel: 0xFFFFFF, text: 0x25221C, dim: 0x6F695D, accent: 0xC2410C },
+        Theme { name: "Ink", back: 0x000000, panel: 0x161616, text: 0xFFFFFF, dim: 0xA0A0A0, accent: 0xFFFFFF },
+    ]
+}
+
+priv fn hex(s: str) -> Option<u32> {
+    if s.len() != 7 || !s.starts_with("#") { return .None }
+    let n: u32 = 0
+    for c in std.bytes.of_str(std.text.show(s[1..])) {
+        let d: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 }
+            else if c >= 'A' && c <= 'F' { (c - 'A').to_u32() + 10 } else { return .None }
+        n = n * 16 + d
+    }
+    .Some(n)
+}
+
+priv fn pick(n: cocoon.node.Node, key: str, other: u32) -> u32 { hex(bloody.catalogue.text(n, key)) ?? other }
+
+/// { "name": "Sea", "back": "#001122", "accent": "#33CCFF", "wallpaper": "sea.jpg" }
+pub fn read(bytes: [u8], dir: str) -> Option<Theme> {
+    let n = cocoon.node.from_json(bytes) catch { _ => return .None }
+    let name = bloody.catalogue.text(n, "name")
+    if name.is_empty() { return .None }
+    let base = built_in()
+    let picture = bloody.catalogue.text(n, "wallpaper")
+    .Some(Theme {
+        name
+        back: pick(n, "back", base[0].back)
+        panel: pick(n, "panel", base[0].panel)
+        text: pick(n, "text", base[0].text)
+        dim: pick(n, "dim", base[0].dim)
+        accent: pick(n, "accent", base[0].accent)
+        wallpaper: if picture.is_empty() || picture.contains("/") { "" } else { "$dir/$picture" }
+    })
+}
+
+test "a theme file fills in from Ember" {
+    let .Some(t) = read(std.bytes.of_str("{\"name\":\"Sea\",\"accent\":\"#33CCff\",\"text\":\"red\",\"wallpaper\":\"s.jpg\"}"), "/t") else { assert false; return }
+    assert t.accent == 0x33CCFF && t.back == 0x1B0F16 && t.text == 0xF7ECEF && t.wallpaper == "/t/s.jpg"
+    assert read(b"{}", "/t") is .None
+}

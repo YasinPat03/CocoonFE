@@ -1,0 +1,125 @@
+namespace bloody.model_tests
+
+priv fn one(id: str) -> bloody.catalogue.Player {
+    bloody.catalogue.Player { id: id.clone(), name: id.clone(), exts: ["gba"], args: "-n $id/.Main\n-e ROM {file.path}" }
+}
+
+priv fn library(n: u64) -> bloody.model.Model {
+    let m = bloody.model.Model { granted: true, ready: true, scanned: true, now: 1000000 }
+    m.platforms = [bloody.catalogue.Platform { id: "gba", name: "Game Boy Advance", color: 0, libretro: "Nintendo - GBA", ignore: [], folders: [],
+        players: [one("one"), one("two")] }]
+    for i in 0..n {
+        let c = std.text.show(i)
+        m.games.push(bloody.library.Game { key: "gba/$c.gba", path: "/r/gba/$c.gba", file: "$c.gba", title: "Game $c", platform: 0, art: "" })
+    }
+    m.saved.root = "/r"
+    m.installed = ["two"]
+    m.refresh()
+    m.go(1)
+    m
+}
+
+test "moves through pages and stops at the ends" {
+    let m = library(23)
+    let g = m.grid()
+    assert g.cols == 5 && g.rows == 2 && m.pages() == (0, 3)
+    m.press(.Left)
+    m.press(.Up)
+    assert m.sel == 0
+    m.page(1)
+    assert m.sel == 10 && m.shown() == (10, 20)
+    m.page(1)
+    m.page(1)
+    assert m.sel == 20 && m.shown() == (20, 23)
+    m.sel = 19
+    m.press(.Down)
+    assert m.sel == 22
+    m.page(-1)
+    assert m.sel == 12
+}
+
+test "plays with the installed player and records the session" {
+    let m = library(3)
+    m.press(.Right)
+    m.press(.Accept)
+    assert m.out.len() == 1 && m.saved.running is .Some(_)
+    assert m.player_for(1) == .Some(1)
+    m.saved.finish(1000000 + 90, 0, 0)
+    m.refresh()
+    assert m.saved.secs("gba/1.gba") == 90 && m.sections.contains(.Recent)
+    m.go(0)
+    assert m.items == [1]
+}
+
+test "says so instead of starting a player that isn't there" {
+    let m = library(1)
+    m.installed = []
+    m.press(.Accept)
+    assert m.out.is_empty() && m.saved.running is .None && m.toast == "one isn't installed"
+}
+
+test "a picked player beats the installed one, for the game or its platform" {
+    let m = library(2)
+    m.act(.Choose { of: "gba/0.gba", player: "one" })
+    assert m.player_for(0) == .Some(0) && m.player_for(1) == .Some(1) && m.menus.len() == 1
+    m.press(.Down)
+    m.press(.Accept)
+    assert m.player_for(1) == .Some(0) && m.menus.is_empty()
+}
+
+test "marks games and puts them in a new folder" {
+    let m = library(4)
+    m.press(.Mark)
+    m.press(.Right)
+    m.press(.Accept)
+    assert m.marked.len() == 2
+    m.act(.MarkedNewFolder)
+    m.typed("marked", " RPGs ")
+    assert m.saved.folders[0].name == "RPGs" && m.saved.folders[0].games.len() == 2 && m.marked.is_empty()
+    m.go(2)
+    assert m.items == [0, 1]
+    m.act(.DropFolder(0))
+    assert m.saved.folders.is_empty() && m.section == 0
+}
+
+test "hides, searches and sorts" {
+    let m = library(12)
+    m.act(.Hide(0))
+    assert m.items.len() == 11
+    m.typed("search", "game 1")
+    assert m.items == [1, 10, 11]
+    m.act(.Unhide)
+    m.saved.stats.push(bloody.store.Stat { key: "gba/7.gba", plays: 1, secs: 50, last: 5 })
+    m.saved.sort = .Most
+    m.refresh()
+    m.go(1)
+    assert m.items[0] == 7 && m.items[1] == 0
+}
+
+test "a long press finds the tile under the finger" {
+    let m = library(23)
+    let g = m.grid()
+    m.hold(g.x + (g.cell + g.gap) * 2.0 + 5.0, g.y + g.cell + g.gap + 5.0)
+    assert m.sel == 7 && m.menus.len() == 1 && m.menus[0].title == "Game 7"
+    let e = library(1)
+    e.hold(900.0, 400.0)
+    assert e.menus.is_empty()
+}
+
+test "every button is safe on an empty library and in every menu" {
+    let all: [bloody.model.Button; 12] = [.Up, .Down, .Left, .Right, .Accept, .Back, .Menu, .Mark, .Info, .Prev, .Next, .Search]
+    for n in [0u64, 1u64, 23u64] {
+        let m = library(n)
+        let seed: u64 = 7
+        for _ in 0..20000 {
+            seed = seed * 48271 % 2147483647
+            m.press(all[seed % 12])
+            m.width = if seed % 3 == 0 { 320.0 } else { 960.0 }
+            m.out.clear()
+            m.wants.clear()
+            let (a, b) = m.shown()
+            assert a <= b && b <= m.items.len() && m.section < m.sections.len()
+            if n > 0 && m.saved.hidden.len() == n { m.act(.Unhide) }
+        }
+    }
+}

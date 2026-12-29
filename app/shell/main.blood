@@ -1,0 +1,297 @@
+/// The Android library: BloodView's callbacks, each run on the app thread.
+namespace bloody.shell.main
+
+extern service Java {
+    fn register(vm: u64) -> i32 = "blood_android_register_view"
+    fn bind(vm: u64) = "bloody_bind"
+    fn call(data: [u8]) = "bloody_call"
+}
+
+@export("JNI_OnLoad")
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Java } {
+    let _ = reserved
+    Java.bind(vm)
+    Java.register(vm)
+}
+
+/// Codes MainActivity posts.
+const BUTTON: i32 = 1
+const STATUS: i32 = 2
+const PICTURE: i32 = 3
+const TYPED: i32 = 4
+const APPS: i32 = 5
+const BACK_AGAIN: i32 = 6
+const FAILED: i32 = 7
+const SWIPE: i32 = 8
+const HOLD: i32 = 9
+const COVER: i32 = 10
+const TOLD: i32 = 11
+const START: i32 = 12
+const PLATFORMS: i32 = 13
+
+/// Pictures kept on the GPU. The host holds 16 MiB in all.
+const PICTURES: u64 = 44
+const PICTURE_PX: u64 = 256
+
+struct Live {
+    surface: ui.android.Surface<bloody.model.Msg>
+    app: bloody.shell.view.App = bloody.shell.view.App {}
+    /// The app's own folder.
+    home: str = ""
+    asked: Vec<str> = []
+    frame: u64 = 0
+}
+
+@export("blood_android_open")
+pub fn open(state: [u8]) -> u64 {
+    let _ = state
+    match std.hot.try_box_new(Live { surface: ui.android.Surface.new<bloody.model.Msg>(4096, .Dark) }) {
+        .Ok(h) => h
+        .Err(_) => 0
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<Live>(handle) }
+
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0
+}
+
+@export("blood_android_event")
+pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, still: bool, text: [u8]) -> u32 {
+    let .Some(live) = std.hot.try_box_take<Live>(handle) else { return 0 }
+    let flags: u32 = 0
+    provide { ui.WindowHost, ui.AndroidViewHost, Java, std.sys.SystemFs, std.sys.Clock.Live } {
+        // The status post comes once a minute, too coarse to time a session with.
+        if live.app.m.now > 0 { live.app.m.now = (std.time.wall_ns() / 1000000000).to_u64() }
+        live.surface.inner.window.prefer(if still { .Instant } else { .Full })
+        if kind == ui.android.EV_EXTERNAL {
+            live.told(handle, a, text)
+            live.surface.inner.window.invalidate()
+        } else if kind == ui.engine.EV_KEY {
+            if a == 27 { live.app.m.press(.Back); live.surface.inner.window.invalidate() }
+        } else {
+            if kind == ui.engine.EV_RESIZE {
+                live.app.m.width = a.to_f32() / 16.0
+                live.app.m.height = b.to_f32() / 16.0
+            }
+            ui.android.route(mut live.surface.inner.window, mut live.app, ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns })
+        }
+        live.settle()
+        if kind == ui.engine.EV_TICK {
+            live.frame += 1
+            live.pictures(handle)
+            live.surface.frame(live.app, handle)
+        }
+        flags = live.surface.view_requests(handle, 0, false)
+        if live.app.m.busy() { flags = flags | ui.android.REQ_BACK }
+    }
+    let _ = std.hot.try_box_put(handle, move live)
+    flags
+}
+
+priv fn send(n: cocoon.node.Node) needs { Java } {
+    let out = std.bytes.Bytes.new()
+    cocoon.node.push_json(mut out, n)
+    Java.call(out.view_of())
+}
+
+priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
+
+/// Does the work the model asked for, then saves and passes on its commands.
+priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
+    while !l.app.m.wants.is_empty() {
+        let want = l.app.m.wants.remove(0) catch { _ => break }
+        match want {
+            .Scan => {
+                l.app.m.info = .None
+                l.app.m.items = []
+                l.app.m.sel = 0
+                l.app.m.games = bloody.library.scan(l.app.m.saved.root, l.app.m.platforms)
+                l.app.m.scanned = true
+                l.asked.clear()
+                l.app.m.refresh()
+            }
+            .Browse(path) => {
+                let dirs: Vec<str> = []
+                for e in std.sys.Fs.list(path) catch { _ => [] } {
+                    if e.kind is .Dir && !e.name.starts_with(".") { dirs.push(e.name.clone()) }
+                }
+                dirs.sort()
+                l.app.m.browsed(path, dirs)
+            }
+            .Details(game) => {
+                let d = bloody.details.load(l.app.m.saved.root, l.app.m.games[game])
+                if l.app.m.info is .Some(i) {
+                    let next = bloody.model.Info { game: i.game, tab: i.tab, at: i.at, details: move d }
+                    l.app.m.info = .Some(next)
+                }
+            }
+            .Tagged { game, player } => {
+                let g = l.app.m.games[game]
+                let src = read(g.path)
+                let ext = if bloody.catalogue.seek_last(g.file, ".") is .Some(dot) { std.text.lower(std.text.show(g.file[dot + 1..])) } else { "" }
+                l.app.m.start(game, player, bloody.launch.Tags { text: std.text.from_utf8_lossy(src), ext })
+            }
+            .Themes => {
+                l.themes()
+                l.app.m.show_menu("Theme", [bloody.model.Row { label: t.name.clone(), note: "", act: .Theme(t.name.clone()) } for t in l.app.m.themes])
+            }
+            .Catalogue => l.app.m.platforms = bloody.catalogue.read(read("${l.home}/catalogue.json"))
+        }
+    }
+    if l.app.m.dirty && !l.home.is_empty() {
+        l.app.m.dirty = false
+        std.sys.Fs.write_atomic("${l.home}/saved.json", l.app.m.saved.write()) catch { _ => l.app.m.toast = "Couldn't save your settings" }
+    }
+    for c in l.app.m.out { send(c) }
+    l.app.m.out.clear()
+}
+
+const THEMES: str = "/storage/emulated/0/BloodyCocoon/themes"
+
+priv fn Live.themes(mut l: Live) needs { std.sys.Fs } {
+    l.app.m.themes = bloody.theme.built_in()
+    for e in std.sys.Fs.list(THEMES) catch { _ => [] } {
+        if !e.name.ends_with(".json") { continue }
+        if bloody.theme.read(read("$THEMES/${e.name}"), THEMES) is .Some(t) { l.app.m.themes.push(t) }
+    }
+}
+
+/// Asks for the pictures on screen that aren't loaded.
+priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
+    let _ = handle
+    let need: Vec<(str, u64)> = []
+    let t = l.app.m.themes[l.app.m.theme()]
+    if !t.wallpaper.is_empty() { need.push((t.wallpaper.clone(), 960)) }
+    let (first, end) = l.app.m.shown()
+    for i in first..end { need.push((l.app.m.games[l.app.m.items[i]].art.clone(), PICTURE_PX)) }
+    if l.app.m.info is .Some(i) { need.push((l.app.m.games[i.game].art.clone(), PICTURE_PX)) }
+    for n in need {
+        if n.0.is_empty() { continue }
+        if l.app.find_art(n.0) is .Some(at) {
+            l.app.art[at].used = l.frame
+        } else if !l.asked.contains(n.0) {
+            l.asked.push(n.0.clone())
+            send(.Map([pair("do", .Text("picture")), pair("path", .Text(n.0.clone())), pair("size", .Int("${n.1}"))]))
+        }
+    }
+}
+
+/// A decoded picture: u16 path length, path, u16 width, u16 height, RGBA.
+priv fn Live.picture(mut l: Live, handle: u64, data: [u8]) needs { ui.WindowHost } {
+    if data.len() < 6 { return }
+    let n = data[0].to_u64() * 256 + data[1].to_u64()
+    if data.len() < n + 6 { return }
+    let key = std.text.from_utf8_lossy(data[2..2 + n])
+    l.asked.retain { k => k != key }
+    let w = data[n + 2].to_u64() * 256 + data[n + 3].to_u64()
+    let h = data[n + 4].to_u64() * 256 + data[n + 5].to_u64()
+    if w == 0 || h == 0 || data.len() != n + 6 + w * h * 4 || l.app.find_art(key) is .Some(_) { return }
+    while l.app.art.len() >= PICTURES { l.drop_oldest(handle) }
+    let id = ui.WindowHost.image(handle, 0, data[n + 6..], w, h)
+    while id == 0 && !l.app.art.is_empty() {
+        l.drop_oldest(handle)
+        id = ui.WindowHost.image(handle, 0, data[n + 6..], w, h)
+    }
+    if id != 0 { l.app.art.push(bloody.shell.view.Art { key, id, w: w.to_f32(), h: h.to_f32(), used: l.frame }) }
+}
+
+priv fn Live.drop_oldest(mut l: Live, handle: u64) needs { ui.WindowHost } {
+    let at: u64 = 0
+    for i in 1..l.app.art.len() {
+        if l.app.art[i].used < l.app.art[at].used { at = i }
+    }
+    let _ = ui.WindowHost.release_image(handle, l.app.art[at].id)
+    let _ = try l.app.art.remove(at)
+}
+
+/// A file's bytes, or none when it can't be read.
+priv fn read(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    std.sys.Fs.read(path) catch { _ => Vec.new<u8>() }
+}
+
+priv fn button(code: u8) -> Option<bloody.model.Button> {
+    match code {
+        0 => .Some(.Up), 1 => .Some(.Down), 2 => .Some(.Left), 3 => .Some(.Right), 4 => .Some(.Accept), 5 => .Some(.Back)
+        6 => .Some(.Menu), 7 => .Some(.Mark), 8 => .Some(.Info), 9 => .Some(.Prev), 10 => .Some(.Next), 11 => .Some(.Search)
+        _ => .None
+    }
+}
+
+priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
+
+/// Handles what MainActivity posted.
+priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.WindowHost, Java, std.sys.Fs } {
+    if code == BUTTON {
+        if data.len() == 1 && button(data[0]) is .Some(b) { l.app.m.press(b) }
+        return
+    }
+    if code == PICTURE { l.picture(handle, data); return }
+    let n: cocoon.node.Node = cocoon.node.from_json(data) catch { _ => .Null }
+    if code == START || code == STATUS || code == BACK_AGAIN {
+        l.app.m.now = number(n, "now")
+        l.app.m.tz = std.num.parse_i64(bloody.catalogue.text(n, "tz")) ?? 0
+        l.app.m.battery = number(n, "battery")
+        l.app.m.charging = bloody.catalogue.text(n, "charging") == "True"
+        let was = l.app.m.granted
+        l.app.m.granted = bloody.catalogue.text(n, "granted") == "True"
+        if code == START { l.start(bloody.catalogue.text(n, "home")) }
+        if code == BACK_AGAIN { l.ask_apps() }
+        if code == BACK_AGAIN && l.app.m.saved.running is .Some(_) {
+            l.app.m.saved.finish(l.app.m.now, number(n, "away"), l.app.m.tz)
+            l.app.m.dirty = true
+            l.app.m.refresh()
+        }
+        if l.app.m.granted && (code == START || !was) && !l.app.m.saved.root.is_empty() { l.app.m.wants.push(.Scan) }
+    }
+    if code == APPS { l.app.m.installed = [x.show() for x in n.items()] }
+    if code == TYPED { l.app.m.typed(bloody.catalogue.text(n, "tag"), bloody.catalogue.text(n, "value")) }
+    if code == TOLD { l.app.m.toast = bloody.catalogue.text(n, "text") }
+    if code == FAILED {
+        l.app.m.saved.running = .None
+        l.app.m.dirty = true
+        l.app.m.toast = bloody.catalogue.text(n, "text")
+    }
+    if code == SWIPE { l.app.m.on(.Page(if bloody.catalogue.text(n, "by") == "-1" { -1 } else { 1 })) }
+    if code == HOLD { l.app.m.hold(number(n, "x").to_f32(), number(n, "y").to_f32()) }
+    if code == COVER {
+        let key = bloody.catalogue.text(n, "key")
+        for i in 0..l.app.m.games.len() {
+            if l.app.m.games[i].key == key { l.app.m.games[i].art = bloody.catalogue.text(n, "path") }
+        }
+    }
+    if code == PLATFORMS {
+        l.app.m.wants.push(.Catalogue)
+        l.app.m.wants.push(.Scan)
+    }
+}
+
+priv fn Live.start(mut l: Live, home: str) needs { Java, std.sys.Fs } {
+    l.home = home.clone()
+    l.app.m.platforms = bloody.catalogue.read(read("$home/catalogue.json"))
+    if bloody.store.read(read("$home/saved.json")) is .Some(s) { l.app.m.saved = s }
+    l.themes()
+    l.app.m.ready = true
+    l.ask_apps()
+}
+
+/// Asks which players are installed. People add them while the app is open.
+priv fn Live.ask_apps(l: Live) needs { Java } {
+    let apps: Vec<cocoon.node.Node> = []
+    let seen: Vec<str> = []
+    for p in l.app.m.platforms {
+        for q in p.players {
+            let name = bloody.launch.package_of(q)
+            if !seen.contains(name) {
+                seen.push(name.clone())
+                apps.push(.Text(name))
+            }
+        }
+    }
+    send(.Map([pair("do", .Text("apps")), pair("list", .List(apps))]))
+}

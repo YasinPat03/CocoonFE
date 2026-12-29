@@ -1,0 +1,202 @@
+/// What the app remembers between runs, as one JSON file.
+namespace bloody.store
+
+@derive(Copy, Eq) pub enum Layout { Grid, Row }
+@derive(Copy, Eq) pub enum Sort { Name, Recent, Most }
+
+pub struct Folder { pub name: str, pub games: Vec<str> }
+pub struct Stat { pub key: str, pub plays: u64, pub secs: u64, pub last: u64 }
+/// Seconds played on one local day, counted from 1970.
+pub struct Day { pub day: u64, pub key: str, pub secs: u64 }
+pub struct Choice { pub of: str, pub player: str }
+pub struct Running { pub key: str, pub since: u64 }
+
+pub struct Saved {
+    pub root: str = ""
+    pub theme: str = "Ember"
+    pub columns: u64 = 5
+    pub layout: Layout = .Grid
+    pub sort: Sort = .Name
+    pub favourites: Vec<str> = []
+    pub hidden: Vec<str> = []
+    pub folders: Vec<Folder> = []
+    pub stats: Vec<Stat> = []
+    pub days: Vec<Day> = []
+    /// The player picked for a game's key or a platform's ID.
+    pub choices: Vec<Choice> = []
+    pub running: Option<Running> = .None
+}
+
+/// Sessions shorter than this were a launch that went nowhere.
+const SHORTEST: u64 = 5
+/// Longer than anyone plays: the app was gone and can't know when the game ended.
+const LONGEST: u64 = 12 * 3600
+
+pub fn Saved.stat(s: Saved, key: str) -> Option<u64> {
+    for i in 0..s.stats.len() {
+        if s.stats[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Saved.secs(s: Saved, key: str) -> u64 { if s.stat(key) is .Some(i) { s.stats[i].secs } else { 0 } }
+pub fn Saved.last(s: Saved, key: str) -> u64 { if s.stat(key) is .Some(i) { s.stats[i].last } else { 0 } }
+
+/// Ends the session in progress. `away` is how long the screen was off.
+pub fn Saved.finish(mut s: Saved, now: u64, away: u64, tz: i64) {
+    let .Some(run) = s.running else { return }
+    let key = run.key.clone()
+    let since = run.since
+    s.running = .None
+    if now <= since + away { return }
+    let secs = std.num.min<u64>(now - since - away, LONGEST)
+    if secs < SHORTEST { return }
+    let at = if s.stat(key) is .Some(i) { i } else {
+        s.stats.push(Stat { key: key.clone(), plays: 0, secs: 0, last: 0 })
+        s.stats.len() - 1
+    }
+    s.stats[at].plays += 1
+    s.stats[at].secs += secs
+    s.stats[at].last = now
+    let day = day_of(now, tz)
+    for i in 0..s.days.len() {
+        if s.days[i].day == day && s.days[i].key == key {
+            s.days[i].secs += secs
+            return
+        }
+    }
+    s.days.push(Day { day, key, secs })
+}
+
+pub fn day_of(now: u64, tz: i64) -> u64 { std.num.max<i64>(now.to_i64() + tz, 0).to_u64() / 86400 }
+
+/// Seconds played on each of the last seven days, oldest first. An empty key counts every game.
+pub fn Saved.week(s: Saved, today: u64, key: str) -> [u64; 7] {
+    let out: [u64; 7] = [0, 0, 0, 0, 0, 0, 0]
+    for d in s.days {
+        if d.day <= today && d.day + 7 > today && (key.is_empty() || d.key == key) { out[6 - (today - d.day)] += d.secs }
+    }
+    out
+}
+
+pub fn Saved.choice(s: Saved, of: str) -> Option<str> {
+    for c in s.choices {
+        if c.of == of { return .Some(c.player.clone()) }
+    }
+    .None
+}
+
+pub fn Saved.choose(mut s: Saved, of: str, player: str) {
+    s.choices.retain { c => c.of != of }
+    s.choices.push(Choice { of: of.clone(), player: player.clone() })
+}
+
+/// Adds `x`, or takes it out if it's there. True when it was added.
+pub fn flip(mut xs: Vec<str>, x: str) -> bool {
+    if xs.contains(x) {
+        xs.retain { y => y != x }
+        return false
+    }
+    xs.push(x.clone())
+    true
+}
+
+priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
+priv fn words(xs: Vec<str>) -> cocoon.node.Node { .List([cocoon.node.Node.Text(x.clone()) for x in xs]) }
+priv fn count(n: u64) -> cocoon.node.Node { .Int("$n") }
+priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
+
+pub fn Saved.write(s: Saved) -> Vec<u8> {
+    let out: Vec<cocoon.node.Pair> = [
+        pair("root", .Text(s.root.clone())),
+        pair("theme", .Text(s.theme.clone())),
+        pair("columns", count(s.columns)),
+        pair("layout", .Text(if s.layout is .Row { "row" } else { "grid" })),
+        pair("sort", .Text(match s.sort { .Name => "name", .Recent => "recent", .Most => "most" })),
+        pair("favourites", words(s.favourites)),
+        pair("hidden", words(s.hidden)),
+        pair("folders", .List([.Map([pair("name", .Text(f.name.clone())), pair("games", words(f.games))]) for f in s.folders])),
+        pair("stats", .List([.Map([pair("key", .Text(t.key.clone())), pair("plays", count(t.plays)), pair("secs", count(t.secs)),
+            pair("last", count(t.last))]) for t in s.stats])),
+        pair("days", .List([.Map([pair("day", count(d.day)), pair("key", .Text(d.key.clone())), pair("secs", count(d.secs))])
+            for d in s.days])),
+        pair("choices", .List([.Map([pair("of", .Text(c.of.clone())), pair("player", .Text(c.player.clone()))]) for c in s.choices])),
+    ]
+    if s.running is .Some(r) {
+        out.push(pair("running", .Map([pair("key", .Text(r.key.clone())), pair("since", count(r.since))])))
+    }
+    let bytes = std.bytes.Bytes.new()
+    cocoon.node.push_json(mut bytes, .Map(out))
+    bytes.into_vec()
+}
+
+/// Reads what `write` wrote. Anything missing keeps its default. None when it isn't JSON.
+pub fn read(bytes: [u8]) -> Option<Saved> {
+    let n = cocoon.node.from_json(bytes) catch { _ => return .None }
+    if !n.is_map() { return .None }
+    let s = Saved {}
+    s.root = bloody.catalogue.text(n, "root")
+    if n.has("theme") { s.theme = bloody.catalogue.text(n, "theme") }
+    let columns = number(n, "columns")
+    if columns >= 3 && columns <= 9 { s.columns = columns }
+    if bloody.catalogue.text(n, "layout") == "row" { s.layout = .Row }
+    let sort = bloody.catalogue.text(n, "sort")
+    if sort == "recent" { s.sort = .Recent }
+    if sort == "most" { s.sort = .Most }
+    s.favourites = n.names_at("favourites")
+    s.hidden = n.names_at("hidden")
+    for f in n.items_at("folders") {
+        s.folders.push(Folder { name: bloody.catalogue.text(f, "name"), games: f.names_at("games") })
+    }
+    for t in n.items_at("stats") {
+        s.stats.push(Stat { key: bloody.catalogue.text(t, "key"), plays: number(t, "plays"), secs: number(t, "secs"), last: number(t, "last") })
+    }
+    for d in n.items_at("days") {
+        s.days.push(Day { day: number(d, "day"), key: bloody.catalogue.text(d, "key"), secs: number(d, "secs") })
+    }
+    for c in n.items_at("choices") {
+        s.choices.push(Choice { of: bloody.catalogue.text(c, "of"), player: bloody.catalogue.text(c, "player") })
+    }
+    if n.find("running") is .Some(r) {
+        s.running = .Some(Running { key: bloody.catalogue.text(r, "key"), since: number(r, "since") })
+    }
+    .Some(s)
+}
+
+/// 45s, 12m, 3h 05m
+pub fn span(secs: u64) -> str {
+    if secs < 60 { return "${secs}s" }
+    let m = secs / 60
+    if m < 60 { return "${m}m" }
+    let r = m % 60
+    if r < 10 { "${m / 60}h 0${r}m" } else { "${m / 60}h ${r}m" }
+}
+
+test "a session counts once, without the time the screen was off" {
+    let s = Saved {}
+    s.running = .Some(Running { key: "gba/a.gba", since: 1000 })
+    s.finish(1700, 100, 0)
+    assert s.running is .None && s.secs("gba/a.gba") == 600 && s.stats[0].plays == 1
+    s.finish(9999, 0, 0)
+    assert s.secs("gba/a.gba") == 600
+    s.running = .Some(Running { key: "gba/a.gba", since: 2000 })
+    s.finish(2002, 0, 0)
+    assert s.stats[0].plays == 1
+    s.running = .Some(Running { key: "gba/a.gba", since: 2000 })
+    s.finish(2000 + 40 * 3600, 0, 0)
+    assert s.secs("gba/a.gba") == 600 + LONGEST
+}
+
+test "keeps everything through a write and a read" {
+    let s = Saved { root: "/x \"y\"", columns: 7, layout: .Row, sort: .Most, favourites: ["a"], hidden: ["b"] }
+    s.folders.push(Folder { name: "RPGs", games: ["a", "c"] })
+    s.running = .Some(Running { key: "a", since: 86400 * 10 })
+    s.finish(86400 * 10 + 60, 0, 0)
+    s.choose("gba", "one")
+    s.choose("gba", "two")
+    s.running = .Some(Running { key: "z", since: 5 })
+    let bytes = s.write()
+    let .Some(back) = read(bytes) else { assert false; return }
+    assert back.write() == bytes && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
+    assert read(b"nope") is .None
+}

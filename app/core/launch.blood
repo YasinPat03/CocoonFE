@@ -1,0 +1,108 @@
+/// Turns a player's am arguments into a command for the Activity.
+namespace bloody.launch
+
+/// What a small text file such as game.dpt says: "[vita_game_id] PCSE00001" lines, or just the value.
+pub struct Tags { pub text: str, pub ext: str }
+
+const SOURCES: [(str, str); 8] = [
+    ("steam", "STEAM"), ("steamappid", "STEAM"), ("pcgame", "CUSTOM_GAME"), ("localappid", "CUSTOM_GAME"),
+    ("localgameid", "CUSTOM_GAME"), ("gog", "GOG"), ("epic", "EPIC"), ("amazon", "AMAZON"),
+]
+
+pub fn Tags.value(t: Tags, name: str) -> Option<str> {
+    let bare: Option<str> = .None
+    for l in t.text.lines() {
+        let s = l.trim()
+        if s.is_empty() || s.starts_with("#") { continue }
+        if s.starts_with("[$name]") { return .Some(std.text.show(std.text.show(s[name.len() + 2..]).trim())) }
+        if !s.starts_with("[") && bare is .None { bare = .Some(std.text.show(s)) }
+    }
+    if name == "game_source" {
+        for s in SOURCES {
+            if s.0 == t.ext { return .Some(s.1.clone()) }
+        }
+    }
+    bare
+}
+
+pub fn needs_tags(args: str) -> bool { args.contains("{tags.") }
+
+/// Writes the file and tags into one argument. The Activity fills in {file.uri}, which needs a grant.
+priv fn fill(s: str, path: str, tags: Tags) -> str {
+    let out = s.replace("{file.path}", path).replace("{file.mime}", "application/octet-stream")
+    while bloody.catalogue.seek(out, "{tags.") is .Some(at) {
+        let rest = std.text.show(out[at..])
+        let .Some(end) = bloody.catalogue.seek(rest, "}") else { return out }
+        let name = std.text.show(rest[6..end])
+        out = "${std.text.show(out[..at])}${tags.value(name) ?? ""}${std.text.show(rest[end + 1..])}"
+    }
+    out
+}
+
+priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
+
+pub fn command(p: bloody.catalogue.Player, path: str, tags: Tags) -> cocoon.node.Node {
+    let out: Vec<cocoon.node.Pair> = [pair("do", .Text("launch")), pair("path", .Text(path.clone()))]
+    let cats: Vec<cocoon.node.Node> = []
+    let flags: Vec<cocoon.node.Node> = []
+    let extras: Vec<cocoon.node.Node> = []
+    for l in p.args.lines() {
+        let line = std.text.show(l.trim())
+        let opt = line.clone()
+        let rest = ""
+        if bloody.catalogue.seek(line, " ") is .Some(at) {
+            opt = std.text.show(line[..at])
+            rest = std.text.show(std.text.show(line[at + 1..]).trim())
+        }
+        match opt {
+            "-n" => out.push(pair("component", .Text(rest)))
+            "-a" => out.push(pair("action", .Text(fill(rest, path, tags))))
+            "-d" => out.push(pair("data", .Text(fill(rest, path, tags))))
+            "-t" => out.push(pair("type", .Text(fill(rest, path, tags))))
+            "-c" => cats.push(.Text(rest))
+            "-e" | "--es" | "--ez" | "--ei" | "--el" | "--eu" | "--esa" | "--eia" => {
+                let key = rest.clone()
+                let value = ""
+                if bloody.catalogue.seek(rest, " ") is .Some(at) {
+                    key = std.text.show(rest[..at])
+                    value = std.text.show(rest[at + 1..])
+                }
+                let kind = match opt { "--ez" => "bool", "--ei" => "int", "--el" => "long", "--eu" => "uri"
+                    "--esa" => "list", "--eia" => "ints", _ => "text" }
+                extras.push(.List([.Text(kind), .Text(key), .Text(fill(value, path, tags))]))
+            }
+            _ => { if opt.starts_with("--activity-") { flags.push(.Text(opt)) } }
+        }
+    }
+    out.push(pair("categories", .List(cats)))
+    out.push(pair("flags", .List(flags)))
+    out.push(pair("extras", .List(extras)))
+    .Map(out)
+}
+
+/// The package a player starts.
+pub fn package_of(p: bloody.catalogue.Player) -> str {
+    for l in p.args.lines() {
+        if l.starts_with("-n ") {
+            let app = std.text.show(l[3..])
+            return if bloody.catalogue.seek(app, "/") is .Some(at) { std.text.show(app[..at]) } else { app }
+        }
+    }
+    ""
+}
+
+test "fills in the file, tags and typed extras" {
+    let p = bloody.catalogue.Player { id: "x", name: "X", exts: ["dpt"], args:
+        "-n a.b/.C\n-a act\n-d {file.uri}\n--esa P -r,{tags.vita_game_id}\n-e ROM {file.path}\n--activity-clear-top" }
+    let out = std.bytes.Bytes.new()
+    cocoon.node.push_json(mut out, command(p, "/r/my game.dpt", Tags { text: "# T\n[vita_game_id] PCSE1\n", ext: "dpt" }))
+    let json = std.text.from_utf8_lossy(out)
+    assert json.contains("\"component\":\"a.b/.C\"") && json.contains("\"data\":\"{file.uri}\"")
+    assert json.contains("[\"list\",\"P\",\"-r,PCSE1\"]") && json.contains("[\"text\",\"ROM\",\"/r/my game.dpt\"]")
+    assert json.contains("\"flags\":[\"--activity-clear-top\"]") && package_of(p) == "a.b"
+}
+
+test "reads bare tag files and the store from the ending" {
+    let t = Tags { text: "\n12345\n", ext: "steam" }
+    assert t.value("app_id") == .Some("12345") && t.value("game_source") == .Some("STEAM")
+}

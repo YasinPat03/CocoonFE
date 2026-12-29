@@ -1,0 +1,115 @@
+/// Finds the games in a ROM folder.
+namespace bloody.library
+
+pub struct Game {
+    /// platform/path below the platform's folder. Stays the same when the ROM folder moves.
+    pub key: str
+    pub path: str
+    pub file: str
+    pub title: str
+    pub platform: u64
+    /// A picture found beside the games, or empty.
+    pub art: str
+}
+
+const ART: [str; 7] = ["covers", "boxart", "images", "media", "box2dfront", "miximages", "screenshots"]
+const DEPTH: u64 = 4
+
+priv fn is_art(dir: str) -> bool {
+    let low = std.text.lower(dir)
+    for a in ART {
+        if a == low { return true }
+    }
+    false
+}
+
+/// "Zelda, The - Oracle (USA) [!].gb" is "The Zelda - Oracle".
+pub fn title_of(file: str) -> str {
+    let end = file.len()
+    if bloody.catalogue.seek_last(file, ".") is .Some(dot) && dot > 0 { end = dot }
+    let s = std.text.show(file[..end]).replace("_", " ")
+    for open in ["(", "["] {
+        if bloody.catalogue.seek(s, open) is .Some(at) && at > 0 { s = std.text.show(s[..at]) }
+    }
+    s = std.text.show(s.trim())
+    for word in ["The", "A", "An"] {
+        if bloody.catalogue.seek(s, ", $word") is .Some(at) {
+            let after = at + word.len() + 2
+            if after == s.len() || s.byte(after) == ' ' {
+                return "$word ${std.text.show(s[..at])}${std.text.show(s[after..])}"
+            }
+        }
+    }
+    if s.is_empty() { std.text.show(file[..end]) } else { s }
+}
+
+pub fn scan(root: str, platforms: Vec<bloody.catalogue.Platform>) -> Vec<Game> needs { std.sys.Fs } {
+    let games: Vec<Game> = []
+    for e in std.sys.Fs.list(root) catch { _ => return games } {
+        if !(e.kind is .Dir) || e.name.starts_with(".") { continue }
+        let .Some(at) = bloody.catalogue.at_folder(platforms, e.name) else { continue }
+        let first = games.len()
+        let dir = "$root/${e.name}"
+        walk(dir, "", at, platforms[at], 0, mut games)
+        attach_art(dir, first, mut games)
+    }
+    games.sort_by { a, b => std.text.lower(a.title).cmp(std.text.lower(b.title)) }
+    games
+}
+
+priv fn walk(dir: str, under: str, at: u64, p: bloody.catalogue.Platform, depth: u64, mut games: Vec<Game>)
+    needs { std.sys.Fs } {
+    let here = std.sys.Fs.list(if under.is_empty() { dir.clone() } else { "$dir/$under" }) catch { _ => return }
+    // The discs a playlist names show up as one game.
+    let discs: Vec<str> = []
+    for e in here {
+        if e.kind is .File && std.text.lower(e.name).ends_with(".m3u") && p.takes(e.name) {
+            let list = std.sys.Fs.read("$dir/${below(under, e.name)}") catch { _ => [] }
+            for l in std.text.from_utf8_lossy(list).lines() {
+                let t = l.trim()
+                if !t.is_empty() && !t.starts_with("#") { discs.push(std.text.show(t)) }
+            }
+        }
+    }
+    for e in here {
+        let rel = below(under, e.name)
+        if e.kind is .Dir {
+            if depth < DEPTH && !e.name.starts_with(".") && !is_art(e.name) {
+                walk(dir, rel, at, p, depth + 1, mut games)
+            }
+        } else if p.takes(e.name) && !discs.contains(e.name) {
+            games.push(Game {
+                key: "${p.id}/$rel", path: "$dir/$rel", file: e.name.clone(), title: title_of(e.name), platform: at, art: ""
+            })
+        }
+    }
+}
+
+priv fn below(under: str, name: str) -> str { if under.is_empty() { name.clone() } else { "$under/$name" } }
+
+priv fn stem(file: str) -> str {
+    if bloody.catalogue.seek_last(file, ".") is .Some(dot) && dot > 0 { std.text.lower(std.text.show(file[..dot])) } else { std.text.lower(file) }
+}
+
+priv fn attach_art(dir: str, first: u64, mut games: Vec<Game>) needs { std.sys.Fs } {
+    let found: std.Map<str, str> = std.Map.new()
+    for sub in ART {
+        for e in std.sys.Fs.list("$dir/$sub") catch { _ => [] } {
+            let low = std.text.lower(e.name)
+            if !(low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp")) { continue }
+            let key = stem(e.name)
+            if !found.contains(key) { found.insert(key, "$dir/$sub/${e.name}") }
+        }
+    }
+    for i in first..games.len() {
+        games[i].art = found.get(stem(games[i].file)) ?? ""
+    }
+}
+
+test "cleans file names into titles" {
+    assert title_of("Zelda, The - Oracle (USA) [!].gb") == "The Zelda - Oracle"
+    assert title_of("Super_Mario_World.sfc") == "Super Mario World"
+    assert title_of("(Unnamed).nes") == "(Unnamed)"
+    assert title_of("Sonic Adventure 2.gdi") == "Sonic Adventure 2"
+    assert title_of("Theme, Theory.gba") == "Theme, Theory"
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds app/out/bloodycocoon.apk. Needs Blood, a JDK, and an Android SDK with the NDK, build-tools and a platform.
+# Builds app/shell/out/bloodycocoon.apk. Needs Blood, a JDK, and an Android SDK with the NDK, build-tools and a platform.
 set -euo pipefail
 cd "$(dirname "$0")"
 sdk="${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
@@ -10,7 +10,7 @@ export BUILD_TOOLS="$tools"
 exe() { if [ -x "$tools/$1" ]; then "$tools/$@"; elif [ -f "$tools/$1.exe" ]; then local n="$1"; shift; "$tools/$n.exe" "$@"; else local n="$1"; shift; "$tools/$n.bat" "$@"; fi; }
 rm -rf out/classes out/dex; mkdir -p out/classes out/dex out/lib/arm64-v8a
 
-(cd .. && blood build bloody.main --emit cdylib --target android-arm64 -o app/out/lib/arm64-v8a/libbloody.so)
+(cd ../.. && blood build bloody.shell.main --emit cdylib --target android-arm64 -o app/shell/out/lib/arm64-v8a/libbloody.so)
 strip="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip* | head -1)"
 "$strip" --strip-unneeded out/lib/arm64-v8a/libbloody.so
 

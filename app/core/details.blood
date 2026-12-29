@@ -1,0 +1,44 @@
+/// Reads a game's description from the gamelist.xml that ES-DE, Batocera and most scrapers write.
+namespace bloody.details
+
+pub fn load(root: str, g: bloody.library.Game) -> bloody.model.Details needs { std.sys.Fs } {
+    let none = bloody.model.Details {}
+    if g.path.len() <= root.len() + 1 { return none }
+    let rest = std.text.show(g.path[root.len() + 1..])
+    let .Some(at) = bloody.catalogue.seek(rest, "/") else { return none }
+    let dir = std.text.show(rest[..at])
+    let inside = std.text.show(rest[at + 1..])
+    let src = std.sys.Fs.read("$root/$dir/gamelist.xml") catch { _ => return none }
+    find(std.text.from_utf8_lossy(src), inside)
+}
+
+pub fn find(xml: str, inside: str) -> bloody.model.Details {
+    for part in xml.split("<game") {
+        let path = field(part, "path")
+        if path.starts_with("./") { path = std.text.show(path[2..]) }
+        if path != inside { continue }
+        let date = field(part, "releasedate")
+        return bloody.model.Details {
+            about: field(part, "desc")
+            maker: field(part, "developer")
+            genre: field(part, "genre")
+            released: if date.len() >= 4 { std.text.show(date[..4]) } else { "" }
+            players: field(part, "players")
+        }
+    }
+    bloody.model.Details {}
+}
+
+priv fn field(part: str, tag: str) -> str {
+    let .Some(open) = bloody.catalogue.seek(part, "<$tag>") else { return "" }
+    let from_ = open + tag.len() + 2
+    let rest = std.text.show(part[from_..])
+    let .Some(end) = bloody.catalogue.seek(rest, "</$tag>") else { return "" }
+    std.text.show(std.text.show(rest[..end]).trim()).replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+        .replace("&apos;", "'").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+test "finds a game by its path" {
+    let d = find("<gameList><game><path>./a b.gba</path><desc>One &amp; two</desc><releasedate>20010321T000000</releasedate></game><game id=\"2\"><path>./c.gba</path></game></gameList>", "a b.gba")
+    assert d.about == "One & two" && d.released == "2001" && d.maker.is_empty()
+}

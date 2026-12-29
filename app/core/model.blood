@@ -1,0 +1,664 @@
+/// Everything the app decides. It never touches Android: it queues commands in `out` and work in `wants`.
+namespace bloody.model
+
+@derive(Copy, Eq) pub enum Button { Up, Down, Left, Right, Accept, Back, Menu, Mark, Info, Prev, Next, Search }
+
+@derive(Eq) pub enum Section { Home, All, Favourites, Recent, Found(str), Folder(u64), Platform(u64) }
+
+/// What a menu row or a button does.
+pub enum Act {
+    Nothing
+    Play(u64)
+    PlayWith { game: u64, player: u64 }
+    Open(u64)
+    Favourite(u64)
+    Hide(u64)
+    Folders(u64)
+    InFolder { game: u64, folder: u64 }
+    NewFolder(u64)
+    MarkedFolders
+    MarkedInFolder(u64)
+    MarkedNewFolder
+    MarkedFavourite
+    MarkedHide
+    Unmark
+    Done
+    DropFolder(u64)
+    Players(u64)
+    Choose { of: str, player: str }
+    Settings
+    Themes
+    Theme(str)
+    Zoom(i64)
+    Layout
+    Sort
+    Search
+    Rescan
+    Browse(str)
+    UseRoot(str)
+    Covers
+    Update
+    Grant
+    Unhide
+    Random
+}
+
+pub struct Row { pub label: str, pub note: str, pub act: Act }
+pub struct Menu { pub title: str, pub rows: Vec<Row>, pub at: u64 = 0 }
+
+/// Work that needs the file system.
+pub enum Want { Scan, Browse(str), Details(u64), Tagged { game: u64, player: u64 }, Themes, Catalogue }
+
+pub struct Details { pub about: str = "", pub maker: str = "", pub genre: str = "", pub released: str = "", pub players: str = "" }
+
+@derive(Eq) pub enum Msg { Tab(u64), Pick(u64), Row(u64), Page(i64), InfoTab(u64), Press(Button), Close }
+
+pub struct Info { pub game: u64, pub tab: u64 = 0, pub at: u64 = 0, pub details: Details = Details {} }
+
+/// Where the grid sits, in dp.
+@derive(Copy) pub struct Grid { pub x: f32, pub y: f32, pub cell: f32, pub gap: f32, pub cols: u64, pub rows: u64 }
+
+pub struct Model {
+    pub platforms: Vec<bloody.catalogue.Platform> = []
+    pub games: Vec<bloody.library.Game> = []
+    pub saved: bloody.store.Saved = bloody.store.Saved {}
+    pub themes: Vec<bloody.theme.Theme> = bloody.theme.built_in()
+    pub sections: Vec<Section> = [.Home]
+    pub section: u64 = 0
+    /// The games the section shows, as positions in `games`.
+    pub items: Vec<u64> = []
+    pub sel: u64 = 0
+    pub marked: Vec<str> = []
+    pub menus: Vec<Menu> = []
+    pub info: Option<Info> = .None
+    pub found: str = ""
+    pub installed: Vec<str> = []
+    pub ready: bool = false
+    pub scanned: bool = false
+    pub granted: bool = false
+    pub now: u64 = 0
+    pub tz: i64 = 0
+    pub battery: u64 = 0
+    pub charging: bool = false
+    pub toast: str = ""
+    pub width: f32 = 960.0
+    pub height: f32 = 540.0
+    /// JSON commands for the Activity.
+    pub out: Vec<cocoon.node.Node> = []
+    pub wants: Vec<Want> = []
+    pub dirty: bool = false
+    pub seed: u64 = 1
+}
+
+priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
+priv fn row(label: str, note: str, move act: Act) -> Row { Row { label: label.clone(), note: note.clone(), act: move act } }
+
+pub fn Model.theme(m: Model) -> u64 {
+    for i in 0..m.themes.len() {
+        if m.themes[i].name == m.saved.theme { return i }
+    }
+    0
+}
+
+pub fn Model.name_of(m: Model, s: Section) -> str {
+    match s {
+        .Home => "Home"
+        .All => "All games"
+        .Favourites => "Favourites"
+        .Recent => "Recent"
+        .Found(q) => "\"$q\""
+        .Folder(i) => m.saved.folders[i].name.clone()
+        .Platform(i) => m.platforms[i].name.clone()
+    }
+}
+
+/// Lists the sections again and keeps the one shown when it's still there.
+pub fn Model.refresh(mut m: Model) {
+    let was = m.sections[m.section].clone()
+    let list: Vec<Section> = [.Home, .All]
+    if !m.found.is_empty() { list.push(.Found(m.found.clone())) }
+    if !m.saved.favourites.is_empty() { list.push(.Favourites) }
+    if !m.saved.stats.is_empty() { list.push(.Recent) }
+    for i in 0..m.saved.folders.len() { list.push(.Folder(i)) }
+    for i in 0..m.platforms.len() {
+        for g in m.games {
+            if g.platform == i && !m.saved.hidden.contains(g.key) {
+                list.push(.Platform(i))
+                break
+            }
+        }
+    }
+    m.section = 0
+    for i in 0..list.len() {
+        if list[i] == was { m.section = i }
+    }
+    m.sections = move list
+    m.fill()
+}
+
+priv fn Model.recent(m: Model) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..m.games.len() {
+        if m.saved.last(m.games[i].key) > 0 && !m.saved.hidden.contains(m.games[i].key) { out.push(i) }
+    }
+    let when: Vec<u64> = [m.saved.last(g.key) for g in m.games]
+    out.sort_by { a, b => when[b].cmp(when[a]) }
+    out
+}
+
+/// Works out the games of the current section.
+pub fn Model.fill(mut m: Model) {
+    let held: Option<str> = if m.sel < m.items.len() && m.items[m.sel] < m.games.len() { .Some(m.games[m.items[m.sel]].key.clone()) } else { .None }
+    let s = m.sections[m.section].clone()
+    let items: Vec<u64> = []
+    match s {
+        .Home | .Recent => {
+            items = m.recent()
+            if s is .Home { items.truncate(6) }
+        }
+        _ => {
+            let want = std.text.lower(m.found)
+            for i in 0..m.games.len() {
+                let g = m.games[i]
+                if m.saved.hidden.contains(g.key) { continue }
+                let shown = match s {
+                    .Favourites => m.saved.favourites.contains(g.key)
+                    .Found(_) => std.text.lower(g.title).contains(want)
+                    .Folder(f) => m.saved.folders[f].games.contains(g.key)
+                    .Platform(p) => g.platform == p
+                    _ => true
+                }
+                if shown { items.push(i) }
+            }
+            if !(m.saved.sort is .Name) {
+                let most = m.saved.sort is .Most
+                let by: Vec<u64> = [if most { m.saved.secs(g.key) } else { m.saved.last(g.key) } for g in m.games]
+                items.sort_by { a, b => if by[a] == by[b] { a.cmp(b) } else { by[b].cmp(by[a]) } }
+            }
+        }
+    }
+    m.items = move items
+    m.sel = 0
+    if held is .Some(key) {
+        for i in 0..m.items.len() {
+            if m.games[m.items[i]].key == key { m.sel = i }
+        }
+    }
+}
+
+pub fn Model.go(mut m: Model, section: u64) {
+    if section >= m.sections.len() || section == m.section { return }
+    m.section = section
+    m.sel = 0
+    m.items = []
+    m.fill()
+}
+
+/// The grid for this screen and zoom. Tiles shrink when a row wouldn't fit.
+pub fn Model.grid(m: Model) -> Grid {
+    let gap: f32 = 12.0
+    let side: f32 = 24.0
+    let top: f32 = 92.0
+    let area = m.height - top - 58.0
+    if m.saved.layout is .Row {
+        let cell = std.num.min<f32>(area * 0.86, m.width * 0.4)
+        return Grid { x: side, y: top + (area - cell) / 2.0, cell, gap: 20.0, cols: 1, rows: 1 }
+    }
+    let cols = m.saved.columns
+    let cell = (m.width - side * 2.0 - gap * (cols - 1).to_f32()) / cols.to_f32()
+    if cell > area { cell = area }
+    let rows: u64 = std.num.max<u64>(((area + gap) / (cell + gap)).to_u64(), 1)
+    let wide = cell * cols.to_f32() + gap * (cols - 1).to_f32()
+    Grid { x: (m.width - wide) / 2.0, y: top, cell, gap, cols, rows }
+}
+
+/// The items on screen, first and one past the last.
+pub fn Model.shown(m: Model) -> (u64, u64) {
+    let n = m.items.len()
+    if m.sections[m.section] is .Home { return (0, n) }
+    if m.saved.layout is .Row {
+        let first = if m.sel > 2 { m.sel - 2 } else { 0 }
+        return (first, std.num.min<u64>(m.sel + 5, n))
+    }
+    let g = m.grid()
+    let each = g.cols * g.rows
+    let first = m.sel / each * each
+    (first, std.num.min<u64>(first + each, n))
+}
+
+pub fn Model.pages(m: Model) -> (u64, u64) {
+    let g = m.grid()
+    let each = g.cols * g.rows
+    if m.items.is_empty() || m.saved.layout is .Row || m.sections[m.section] is .Home { return (0, 1) }
+    (m.sel / each, (m.items.len() + each - 1) / each)
+}
+
+/// The player that opens a game: the one picked for it, for its platform, the first installed, then the first.
+pub fn Model.player_for(m: Model, game: u64) -> Option<u64> {
+    let g = m.games[game]
+    let players = m.platforms[g.platform].players
+    for of in [g.key.clone(), m.platforms[g.platform].id.clone()] {
+        if m.saved.choice(of) is .Some(want) {
+            for i in 0..players.len() {
+                if players[i].id == want && players[i].opens(g.file) { return .Some(i) }
+            }
+        }
+    }
+    for i in 0..players.len() {
+        if players[i].opens(g.file) && m.installed.contains(bloody.launch.package_of(players[i])) { return .Some(i) }
+    }
+    for i in 0..players.len() {
+        if players[i].opens(g.file) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Model.has_app(m: Model, game: u64, player: u64) -> bool {
+    m.installed.contains(bloody.launch.package_of(m.platforms[m.games[game].platform].players[player]))
+}
+
+/// Starts a game and its session.
+pub fn Model.start(mut m: Model, game: u64, player: u64, tags: bloody.launch.Tags) {
+    let g = m.games[game]
+    m.out.push(bloody.launch.command(m.platforms[g.platform].players[player], g.path, tags))
+    m.saved.running = .Some(bloody.store.Running { key: g.key.clone(), since: m.now })
+    m.dirty = true
+}
+
+priv fn Model.play(mut m: Model, game: u64) {
+    let .Some(p) = m.player_for(game) else { m.toast = "No player opens this file"; return }
+    m.play_with(game, p)
+}
+
+priv fn Model.play_with(mut m: Model, game: u64, player: u64) {
+    let p = m.platforms[m.games[game].platform].players[player]
+    if !m.has_app(game, player) {
+        m.toast = "${p.name} isn't installed"
+        return
+    }
+    if bloody.launch.needs_tags(p.args) { m.wants.push(.Tagged { game, player }); return }
+    m.start(game, player, bloody.launch.Tags { text: "", ext: "" })
+}
+
+priv fn Model.ask(mut m: Model, title: str, value: str, tag: str) {
+    m.out.push(.Map([pair("do", .Text("ask")), pair("title", .Text(title.clone())), pair("value", .Text(value.clone())), pair("tag", .Text(tag.clone()))]))
+}
+
+priv fn Model.simple(mut m: Model, what: str) { m.out.push(.Map([pair("do", .Text(what.clone()))])) }
+
+pub fn Model.show_menu(mut m: Model, title: str, move rows: Vec<Row>) {
+    if rows.is_empty() { rows.push(row("Nothing here", "", .Nothing)) }
+    m.menus.push(Menu { title: title.clone(), rows: move rows })
+}
+
+priv fn Model.game_menu(mut m: Model, game: u64) {
+    let g = m.games[game]
+    let title = g.title.clone()
+    let fav = m.saved.favourites.contains(g.key)
+    let who = if m.player_for(game) is .Some(p) { m.platforms[g.platform].players[p].name.clone() } else { "None" }
+    let rows: Vec<Row> = [
+        row("Play", who, .Play(game)),
+        row("Game info", "", .Open(game)),
+        row(if fav { "Remove from favourites" } else { "Add to favourites" }, "", .Favourite(game)),
+        row("Folders", "", .Folders(game)),
+        row("Player", who, .Players(game)),
+        row("Hide", "", .Hide(game)),
+    ]
+    m.show_menu(title, move rows)
+}
+
+priv fn Model.settings_menu(mut m: Model) {
+    let rows: Vec<Row> = []
+    if !m.marked.is_empty() {
+        rows.push(row("Add ${m.marked.len()} marked to a folder", "", .MarkedFolders))
+        rows.push(row("Add marked to favourites", "", .MarkedFavourite))
+        rows.push(row("Hide marked", "", .MarkedHide))
+        rows.push(row("Clear marks", "", .Unmark))
+    }
+    rows.push(row("Search", m.found, .Search))
+    if m.sections[m.section] is .Folder(f) { rows.push(row("Delete this folder", "Games stay", .DropFolder(f))) }
+    rows.push(row("Theme", m.saved.theme, .Themes))
+    rows.push(row("Bigger tiles", "${m.saved.columns} columns", .Zoom(-1)))
+    rows.push(row("Smaller tiles", "", .Zoom(1)))
+    rows.push(row("Layout", if m.saved.layout is .Row { "Carousel" } else { "Pages" }, .Layout))
+    rows.push(row("Sort by", match m.saved.sort { .Name => "Name", .Recent => "Last played", .Most => "Most played" }, .Sort))
+    rows.push(row("Random game", "", .Random))
+    rows.push(row("ROM folder", m.saved.root, .Browse(m.saved.root.clone())))
+    rows.push(row("Scan again", "${m.games.len()} games", .Rescan))
+    rows.push(row("Download missing covers", "thumbnails.libretro.com", .Covers))
+    rows.push(row("Update platforms", "", .Update))
+    if !m.saved.hidden.is_empty() { rows.push(row("Show hidden games", "${m.saved.hidden.len()}", .Unhide)) }
+    m.show_menu("Menu", move rows)
+}
+
+/// The folders under `path`, once the file system has been read.
+pub fn Model.browsed(mut m: Model, path: str, dirs: Vec<str>) {
+    let rows: Vec<Row> = [row("Use this folder", path, .UseRoot(path.clone()))]
+    if bloody.catalogue.seek_last(path, "/") is .Some(at) && at > 0 && path != "/storage/emulated/0" {
+        rows.push(row("Up", "", .Browse(std.text.show(path[..at]))))
+    }
+    for d in dirs { rows.push(row(d, "", .Browse("$path/$d"))) }
+    if !m.menus.is_empty() && m.menus[m.menus.len() - 1].title == "ROM folder" { let _ = try m.menus.pop() }
+    m.show_menu("ROM folder", move rows)
+}
+
+priv fn Model.covers(mut m: Model) {
+    let list: Vec<cocoon.node.Node> = []
+    for g in m.games {
+        let p = m.platforms[g.platform]
+        if !g.art.is_empty() || p.libretro.is_empty() || !g.path.ends_with(g.file) { continue }
+        let name = g.file.clone()
+        if bloody.catalogue.seek_last(name, ".") is .Some(dot) && dot > 0 { name = std.text.show(name[..dot]) }
+        // The server's own rule for characters it can't store.
+        for c in ["&", "*", "/", ":", "`", "<", ">", "?", "\\", "|"] { name = name.replace(c, "_") }
+        let home = "${m.saved.root}/${std.text.show(g.path[m.saved.root.len() + 1..])}"
+        let dir = if bloody.catalogue.seek(std.text.show(home[m.saved.root.len() + 1..]), "/") is .Some(at) {
+            std.text.show(home[..m.saved.root.len() + 1 + at])
+        } else { continue }
+        let stem = g.file.clone()
+        if bloody.catalogue.seek_last(stem, ".") is .Some(dot) && dot > 0 { stem = std.text.show(stem[..dot]) }
+        list.push(.List([.Text(g.key.clone()), .Text(p.libretro.clone()), .Text(name), .Text("$dir/covers/$stem.png")]))
+    }
+    if list.is_empty() { m.toast = "No game is missing a cover"; return }
+    m.toast = "Looking for ${list.len()} covers"
+    m.out.push(.Map([pair("do", .Text("covers")), pair("list", .List(list))]))
+}
+
+priv fn Model.folder_rows(m: Model, game: Option<u64>) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in 0..m.saved.folders.len() {
+        let f = m.saved.folders[i]
+        let note = "${f.games.len()}"
+        if game is .Some(g) {
+            if f.games.contains(m.games[g].key) { note = "Added" }
+            rows.push(row(f.name, note, .InFolder { game: g, folder: i }))
+        } else { rows.push(row(f.name, note, .MarkedInFolder(i))) }
+    }
+    rows.push(if game is .Some(g) { row("New folder", "", .NewFolder(g)) } else { row("New folder", "", .MarkedNewFolder) })
+    rows
+}
+
+pub fn Model.act(mut m: Model, act: Act) {
+    match act {
+        .Nothing => {}
+        .Play(g) => { m.menus.clear(); m.play(g) }
+        .PlayWith { game, player } => { m.menus.clear(); m.play_with(game, player) }
+        .Open(g) => {
+            m.menus.clear()
+            m.info = .Some(Info { game: g })
+            m.wants.push(.Details(g))
+        }
+        .Favourite(g) => {
+            let key = m.games[g].key.clone()
+            m.toast = if bloody.store.flip(mut m.saved.favourites, key) { "Added to favourites" } else { "Removed from favourites" }
+            m.menus.clear()
+            m.dirty = true
+            m.refresh()
+        }
+        .Hide(g) => {
+            m.saved.hidden.push(m.games[g].key.clone())
+            m.info = .None
+            m.menus.clear()
+            m.dirty = true
+            m.refresh()
+        }
+        .Folders(g) => m.show_menu("Folders", m.folder_rows(.Some(g)))
+        .InFolder { game, folder } => {
+            let key = m.games[game].key.clone()
+            let added = bloody.store.flip(mut m.saved.folders[folder].games, key)
+            m.toast = "${if added { "Added to" } else { "Removed from" }} ${m.saved.folders[folder].name}"
+            m.menus.clear()
+            m.dirty = true
+            m.refresh()
+        }
+        .NewFolder(g) => m.ask("New folder", "", "folder:${m.games[g].key}")
+        .MarkedFolders => m.show_menu("Folders", m.folder_rows(.None))
+        .MarkedInFolder(f) => m.add_marked(f)
+        .MarkedNewFolder => m.ask("New folder", "", "marked")
+        .MarkedFavourite => {
+            for k in m.marked { if !m.saved.favourites.contains(k) { m.saved.favourites.push(k.clone()) } }
+            m.done_marked()
+        }
+        .MarkedHide => {
+            for k in m.marked { if !m.saved.hidden.contains(k) { m.saved.hidden.push(k.clone()) } }
+            m.done_marked()
+        }
+        .Done => m.menus.clear()
+        .Unmark => { m.marked.clear(); m.menus.clear() }
+        .DropFolder(f) => {
+            if f < m.saved.folders.len() { let _ = try m.saved.folders.remove(f) }
+            m.menus.clear()
+            m.section = 0
+            m.dirty = true
+            m.refresh()
+        }
+        .Players(g) => {
+            let rows: Vec<Row> = []
+            let p = m.platforms[m.games[g].platform]
+            for i in 0..p.players.len() {
+                let q = p.players[i]
+                if !q.opens(m.games[g].file) { continue }
+                let at = if m.has_app(g, i) { 0 } else { rows.len() }
+                let note = if m.has_app(g, i) { "Installed" } else { "Not installed" }
+                let _ = try rows.insert(at, row(q.name, note, .Choose { of: m.games[g].key.clone(), player: q.id.clone() }))
+            }
+            m.show_menu("Player for this game", move rows)
+        }
+        .Choose { of, player } => {
+            let whole = !of.contains("/")
+            m.saved.choose(of, player)
+            m.dirty = true
+            m.menus.clear()
+            if whole { m.toast = "Used for the whole platform"; return }
+            let id = of.split("/")[0]
+            m.show_menu("Use it for every game here?", [
+                row("Only this game", "", .Done), row("The whole platform", id, .Choose { of: std.text.show(id), player: player.clone() }),
+            ])
+        }
+        .Settings => m.settings_menu()
+        .Themes => m.wants.push(.Themes)
+        .Theme(name) => { m.saved.theme = name.clone(); m.dirty = true }
+        .Zoom(by) => {
+            let to = m.saved.columns.to_i64() + by
+            if to >= 3 && to <= 9 { m.saved.columns = to.to_u64(); m.dirty = true }
+            m.relabel()
+        }
+        .Layout => {
+            m.saved.layout = if m.saved.layout is .Row { .Grid } else { .Row }
+            m.dirty = true
+            m.relabel()
+        }
+        .Sort => {
+            m.saved.sort = match m.saved.sort { .Name => .Recent, .Recent => .Most, .Most => .Name }
+            m.dirty = true
+            m.fill()
+            m.relabel()
+        }
+        .Search => m.ask("Search", m.found.clone(), "search")
+        .Rescan => { m.menus.clear(); m.scanned = false; m.wants.push(.Scan) }
+        .Browse(path) => m.wants.push(.Browse(if path.is_empty() { "/storage/emulated/0" } else { path.clone() }))
+        .UseRoot(path) => {
+            m.saved.root = path.clone()
+            m.dirty = true
+            m.menus.clear()
+            m.scanned = false
+            m.wants.push(.Scan)
+        }
+        .Covers => { m.menus.clear(); m.covers() }
+        .Update => { m.menus.clear(); m.toast = "Checking for new platforms"; m.simple("update") }
+        .Grant => m.simple("grant")
+        .Unhide => { m.saved.hidden.clear(); m.dirty = true; m.menus.clear(); m.refresh() }
+        .Random => {
+            m.menus.clear()
+            let pool: Vec<u64> = [i for i in 0..m.games.len() if !m.saved.hidden.contains(m.games[i].key)]
+            if pool.is_empty() { return }
+            m.seed = (m.seed * 48271 + m.now % 2147483647) % 2147483647
+            m.act(.Open(pool[m.seed % pool.len()]))
+        }
+    }
+}
+
+/// Shows a menu's new values without losing the place in it.
+priv fn Model.relabel(mut m: Model) {
+    let at = if m.menus.is_empty() { return } else { m.menus[m.menus.len() - 1].at }
+    let _ = try m.menus.pop()
+    m.settings_menu()
+    m.menus[m.menus.len() - 1].at = at
+}
+
+priv fn Model.add_marked(mut m: Model, f: u64) {
+    for k in m.marked { if !m.saved.folders[f].games.contains(k) { m.saved.folders[f].games.push(k.clone()) } }
+    m.done_marked()
+}
+
+priv fn Model.done_marked(mut m: Model) {
+    m.toast = "${m.marked.len()} games changed"
+    m.marked.clear()
+    m.menus.clear()
+    m.dirty = true
+    m.refresh()
+}
+
+/// Text the person typed into a dialog.
+pub fn Model.typed(mut m: Model, tag: str, value: str) {
+    let v = std.text.show(value.trim())
+    if tag == "search" {
+        m.menus.clear()
+        m.found = v
+        m.refresh()
+        for i in 0..m.sections.len() {
+            if m.sections[i] is .Found(_) { m.go(i) }
+        }
+        return
+    }
+    if v.is_empty() { return }
+    let games: Vec<str> = if tag == "marked" { m.marked.clone() } else if tag.starts_with("folder:") { [std.text.show(tag[7..])] } else { return }
+    m.saved.folders.push(bloody.store.Folder { name: v.clone(), games: move games })
+    m.toast = "Made $v"
+    m.marked.clear()
+    m.menus.clear()
+    m.dirty = true
+    m.refresh()
+}
+
+/// How many buttons the info screen has.
+pub const INFO_BUTTONS: u64 = 5
+
+pub fn Model.info_act(m: Model, i: u64) -> Act {
+    let .Some(info) = m.info else { return .Nothing }
+    match i { 0 => .Play(info.game), 1 => .Favourite(info.game), 2 => .Players(info.game), 3 => .Folders(info.game), _ => .Hide(info.game) }
+}
+
+pub fn Model.busy(m: Model) -> bool {
+    !m.menus.is_empty() || m.info is .Some(_) || !m.marked.is_empty() || m.section != 0
+}
+
+pub fn Model.press(mut m: Model, b: Button) {
+    m.toast = ""
+    if !m.menus.is_empty() {
+        let top = m.menus.len() - 1
+        let n = m.menus[top].rows.len()
+        match b {
+            .Up => m.menus[top].at = (m.menus[top].at + n - 1) % n
+            .Down => m.menus[top].at = (m.menus[top].at + 1) % n
+            .Accept => { let act = m.menus[top].rows[m.menus[top].at].act.clone(); m.act(act) }
+            .Back | .Menu => { let _ = try m.menus.pop() }
+            _ => {}
+        }
+        return
+    }
+    if m.info is .Some(info) {
+        let (tab, at, game) = (info.tab, info.at, info.game)
+        match b {
+            .Left => m.move_info(tab, (at + INFO_BUTTONS - 1) % INFO_BUTTONS)
+            .Right => m.move_info(tab, (at + 1) % INFO_BUTTONS)
+            .Prev | .Next | .Up | .Down => m.move_info(1 - tab, at)
+            .Accept => { let act = m.info_act(at); m.act(act) }
+            .Back | .Info => m.info = .None
+            .Menu => m.game_menu(game)
+            _ => {}
+        }
+        return
+    }
+    let n = m.items.len()
+    let g = m.grid()
+    let step: u64 = if m.saved.layout is .Row || m.sections[m.section] is .Home { 1 } else { g.cols }
+    match b {
+        .Left => if m.sel > 0 { m.sel -= 1 }
+        .Right => if m.sel + 1 < n { m.sel += 1 }
+        .Up => if m.sel >= step { m.sel -= step }
+        .Down => if m.sel + step < n { m.sel += step } else if n > 0 && m.sel / step < (n - 1) / step { m.sel = n - 1 }
+        .Accept => {
+            if !m.granted { m.act(.Grant) }
+            else if m.games.is_empty() { let root = m.saved.root.clone(); m.act(.Browse(root)) }
+            else if m.sel < n { let game = m.items[m.sel]; if m.marked.is_empty() { m.play(game) } else { m.mark(m.sel) } }
+        }
+        .Info => if m.sel < n { let game = m.items[m.sel]; m.act(.Open(game)) }
+        .Mark => m.mark(m.sel)
+        .Menu => m.settings_menu()
+        .Search => m.act(.Search)
+        .Prev => { let to = (m.section + m.sections.len() - 1) % m.sections.len(); m.go(to) }
+        .Next => { let to = (m.section + 1) % m.sections.len(); m.go(to) }
+        .Back => if !m.marked.is_empty() { m.marked.clear() } else { m.go(0) }
+    }
+}
+
+priv fn Model.move_info(mut m: Model, tab: u64, at: u64) {
+    let .Some(i) = m.info else { return }
+    let next = Info { game: i.game, tab, at, details: i.details.clone() }
+    m.info = .Some(next)
+}
+
+priv fn Model.mark(mut m: Model, at: u64) {
+    if at >= m.items.len() { return }
+    let key = m.games[m.items[at]].key.clone()
+    let _ = bloody.store.flip(mut m.marked, key)
+}
+
+pub fn Model.page(mut m: Model, by: i64) {
+    if !m.menus.is_empty() || m.info is .Some(_) { return }
+    let g = m.grid()
+    let step: i64 = if m.saved.layout is .Row || m.sections[m.section] is .Home { 1 } else { (g.cols * g.rows).to_i64() }
+    let to = m.sel.to_i64() + by * step
+    if to < 0 || m.items.is_empty() { return }
+    let last = m.items.len() - 1
+    if to.to_u64() <= last { m.sel = to.to_u64() } else if m.sel.to_i64() / step < last.to_i64() / step { m.sel = last }
+}
+
+pub fn Model.on(mut m: Model, msg: Msg) {
+    match msg {
+        .Press(b) => m.press(b)
+        .Page(by) => m.page(by)
+        .Close => m.press(.Back)
+        .Tab(i) => m.go(i)
+        // The first tap selects a game and the second plays it.
+        .Pick(i) => if i < m.items.len() {
+            if !m.marked.is_empty() { m.sel = i; m.mark(i) } else if m.sel == i { m.press(.Accept) } else { m.sel = i }
+        }
+        .Row(i) => if !m.menus.is_empty() {
+            let top = m.menus.len() - 1
+            if i < m.menus[top].rows.len() { m.menus[top].at = i; m.press(.Accept) }
+        }
+        .InfoTab(i) => {
+            if i < 2 { if m.info is .Some(info) { let at = info.at; m.move_info(i, at) } }
+            else { let act = m.info_act(i - 2); m.act(act) }
+        }
+    }
+}
+
+/// A long press at a point on the grid opens that game's menu.
+pub fn Model.hold(mut m: Model, x: f32, y: f32) {
+    if !m.menus.is_empty() || m.info is .Some(_) || m.items.is_empty() { return }
+    if !(m.sections[m.section] is .Home) && !(m.saved.layout is .Row) {
+        let g = m.grid()
+        if x < g.x || y < g.y { return }
+        let col = ((x - g.x) / (g.cell + g.gap)).to_u64()
+        let line = ((y - g.y) / (g.cell + g.gap)).to_u64()
+        let (first, end) = m.shown()
+        let at = first + line * g.cols + col
+        if col >= g.cols || line >= g.rows || at >= end { return }
+        m.sel = at
+    }
+    let game = m.items[m.sel]
+    m.game_menu(game)
+}
