@@ -8,8 +8,24 @@ pub fn load(root: str, path: str) -> bloody.model.Details needs { std.sys.Fs } {
     let .Some(at) = bloody.catalogue.seek(rest, "/") else { return none }
     let dir = std.text.show(rest[..at])
     let inside = std.text.show(rest[at + 1..])
-    let src = std.sys.Fs.read("$root/$dir/gamelist.xml") catch { _ => return none }
-    find(std.text.from_utf8_lossy(src), inside)
+    let src = std.sys.Fs.read("$root/$dir/gamelist.xml") catch { _ => [] }
+    let d = find(std.text.from_utf8_lossy(src), inside)
+    let name = if bloody.catalogue.seek_last(inside, "/") is .Some(cut) { std.text.show(inside[cut + 1..]) } else { inside.clone() }
+    let places = ["$root/$dir", "${bloody.library.SCRAPED}/$dir"]
+    d.fanart = picture(places, ["fanart", "fanarts", "screenshots", "titlescreens"], name)
+    d.logo = picture(places, ["marquees", "wheel", "logos"], name)
+    d
+}
+
+/// The first picture named after a game in any of these folders.
+priv fn picture(places: [str], kinds: [str], file: str) -> str needs { std.sys.Fs } {
+    let want = bloody.library.stem(file)
+    for kind in kinds { for at in places {
+        for e in std.sys.Fs.list("$at/$kind") catch { _ => [] } {
+            if bloody.library.is_picture(e.name) && bloody.library.stem(e.name) == want { return "$at/$kind/${e.name}" }
+        }
+    } }
+    ""
 }
 
 pub fn find(xml: str, inside: str) -> bloody.model.Details {

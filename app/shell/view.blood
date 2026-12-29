@@ -144,7 +144,7 @@ priv fn hit(mut v: ui.View<bloody.model.Msg>, name: str, msg: bloody.model.Msg) 
 
 /// The letter of a controller button.
 priv fn key_cap(mut v: ui.View<bloody.model.Msg>, key: str, name: str, t: bloody.theme.Theme) {
-    let wide: f32 = if name.len() > 1 { 23.0 } else { 18.0 }
+    let wide: f32 = if name.len() > 2 { name.len().to_f32() * 6.4 + 12.0 } else if name.len() > 1 { 23.0 } else { 18.0 }
     let st = v.style(ui.Style { bg: .Some(rgb(t.dim)), radius: if name.len() > 1 { 6.0 } else { 9.0 } })
     v.col(key, ui.Box { w: .Fixed(wide), h: .Fixed(18.0), align: .Center, justify: .Center, style: st }) { mut v =>
         let ink = centered(mut v, 10.0, ui.FACE_BOLD, t.panel)
@@ -203,7 +203,7 @@ impl ui.App<bloody.model.Msg> for App {
             let x = if s.second { s.side.clone() } else { s.m.side() }
             let dark = v.style(ui.Style { bg: .Some(rgb(if x.playing { 0 } else { x.theme.back2 })) })
             v.stack("root", ui.Box { w: .Fill, h: .Fill, style: dark }) { mut v =>
-                if x.playing { playing(s, x, mut v) } else if x.now == 0 { return } else if x.key.is_empty() { resting(s, x, mut v) } else { beside(s, x, mut v) }
+                if x.playing { playing(s, x, mut v) } else if x.now == 0 { return } else if s.m.width >= 700.0 { stage(s, x, mut v) } else if x.key.is_empty() { resting(s, x, mut v) } else { beside(s, x, mut v) }
             }
             return
         }
@@ -218,13 +218,18 @@ impl ui.App<bloody.model.Msg> for App {
             if page is .Some(i) { settings(s, t, s.m.menus[i], mut v) }
             else if s.m.info is .Some(info) { details(s, t, info, mut v) }
             else {
+                let any = s.m.granted && !s.m.games.is_empty()
+                if s.m.low() && any { panel(s, t, mut v) }
                 if !s.m.granted || s.m.games.is_empty() { welcome(s, t, mut v) }
                 else if s.m.on_home() { home(s, t, mut v) }
                 else if s.m.items.is_empty() { empty(t, mut v) }
                 else if s.m.single() { strip(s, t, mut v) }
                 else { games(s, t, mut v) }
-                if s.m.ready { top(s, t, mut v) }
-                if s.m.granted && !s.m.games.is_empty() { dock(s, t, mut v) }
+                if s.m.low() { if any { tabs(s, t, mut v); foot(s, t, mut v) } }
+                else {
+                    if s.m.ready { top(s, t, mut v) }
+                    if any { dock(s, t, mut v) }
+                }
             }
             if !s.m.menus.is_empty() && s.m.menus[at].page is .None { side_menu(s, t, s.m.menus[at], mut v) }
         }
@@ -353,26 +358,137 @@ priv fn plate(t: bloody.theme.Theme, title: str, note: str, wide: f32, tall: f32
     }
 }
 
+/// Every tab: its icon, name, what it does, whether it is open, and its colour.
+priv fn tab_list(s: App) -> Vec<(str, str, bloody.model.Msg, bool, u32)> {
+    let out: Vec<(str, str, bloody.model.Msg, bool, u32)> = []
+    for i in s.m.tabs() {
+        let x = s.m.sections[i].clone()
+        let color: u32 = match x {
+            .Home => 0x7C6CF5, .All => 0x2FA3E6, .Favourites => 0xF0506E, .Recent => 0xF29A1F, .Found(_) => 0x1FAF80, .Folder(_) => OWN_FOLDER
+            .Platform(p) => s.m.platforms[p].color
+        }
+        out.push((section_icon(s, x), s.m.name_of(x), .Tab(i), i == s.m.section, color))
+    }
+    out.push((bloody.shell.icons.SEARCH, "Search", .Press(.Search), false, 0x1FAF80))
+    out.push((bloody.shell.icons.MENU, "Menu", .Press(.Menu), false, 0xE5674F))
+    out
+}
+
+// The library beside a second screen: tabs over a panel of tiles. The other screen has the words.
+
+/// A see-through panel for the tiles to lie on.
+priv fn panel(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    put(mut v, "panel", 14.0, 66.0) { mut v =>
+        let st = v.style(ui.Style { radius: 24.0, bg: .Some(faint(if t.dark { t.panel } else { 0xFFFFFF }, if t.dark { 0.62 } else { 0.5 }))
+            border_w: 2.0, border: .Some(faint(0xFFFFFF, if t.dark { 0.1 } else { 0.75 })), shadow_blur: 9.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.3 } else { 0.1 } })
+        v.rect("p", ui.Box { w: .Fixed(s.m.width - 28.0), h: .Fixed(s.m.height - 78.0), style: st })
+    }
+}
+
+/// The sections along the top. The open one shows its name.
+priv fn tabs(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let list = tab_list(s)
+    let each = less(54.0, (s.m.width - 240.0) / list.len().to_f32())
+    let widths: Vec<f32> = []
+    let wide: f32 = 16.0
+    for x in list {
+        let w = if x.3 { each + less(fit(x.1, 120.0, 13.0).len().to_f32() * 8.0 + 8.0, 122.0) } else { each }
+        widths.push(w)
+        wide += w
+    }
+    let left = (s.m.width - wide) / 2.0
+    put(mut v, "tabs", left, 11.0) { mut v =>
+        let bar = card(mut v, t, 23.0)
+        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(46.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: bar }) { mut v =>
+            for i in 0..list.len() {
+                let x = list[i]
+                let w = widths[i]
+                let here = s.m.bar == .Some(i)
+                v.stack(x.1, ui.Box { w: .Fixed(w), h: .Fixed(46.0) }) { mut v =>
+                    if here {
+                        put(mut v, "here", 0.0, 3.0) { mut v =>
+                            let st = v.style(ui.Style { radius: 20.0, border_w: 3.0, border: .Some(rgb(t.text)) })
+                            v.rect("r", ui.Box { w: .Fixed(w), h: .Fixed(40.0), style: st })
+                        }
+                    }
+                    if x.3 { put(mut v, "on", 5.0, 8.0) { mut v => shaded(mut v, "g", w - 10.0, 30.0, 15.0, rgb(t.accent), rgb(t.accent2)) } }
+                    v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 7.0, align: .Center, justify: .Center }) { mut v =>
+                        let ink = if x.3 { ink_on(t.accent2) } else if t.dark { bloody.theme.mix(x.4, 0xFFFFFF, 50) } else { x.4 }
+                        icon(mut v, "i", x.0, 23.0, ink)
+                        if x.3 {
+                            let name = font(mut v, 13.0, ui.FACE_SEMIBOLD, ink)
+                            v.text("n", fit(x.1, 120.0, 13.0), name)
+                        }
+                    }
+                    hit(mut v, x.1, x.2)
+                }
+            }
+        }
+    }
+    let sides: [(i64, str, f32); 2] = [(-1, "L1", left - 34.0), (1, "R1", left + wide + 11.0)]
+    for x in sides {
+        put(mut v, x.1, x.2 - 8.0, 12.0) { mut v =>
+            v.stack("k", ui.Box { w: .Fixed(39.0), h: .Fixed(44.0) }) { mut v =>
+                put(mut v, "c", 8.0, 13.0) { mut v => key_cap(mut v, "k", x.1, t) }
+                hit(mut v, if x.0 < 0 { "Previous tab" } else { "Next tab" }, .Press(if x.0 < 0 { bloody.model.Button.Prev } else { bloody.model.Button.Next }))
+            }
+        }
+    }
+}
+
+/// Dots for the pages, arrows to turn them, and the last message.
+priv fn foot(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let (page, pages) = s.m.pages()
+    if pages > 1 {
+        if pages <= 16 {
+            let wide = (pages - 1).to_f32() * 15.0 + 22.0
+            put(mut v, "dots", (w - wide) / 2.0, h - 33.0) { mut v =>
+                v.row("r", ui.Box { w: .Hug, h: .Fixed(8.0), gap: 7.0 }) { mut v =>
+                    for i in 0..pages {
+                        let st = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(if i == page { strong(t) } else { bloody.theme.mix(t.panel, t.dim, 110) })), animate: true })
+                        v.rect("p$i", ui.Box { w: .Fixed(if i == page { 22.0 } else { 8.0 }), h: .Fixed(8.0), style: st })
+                    }
+                }
+            }
+        } else {
+            let small = centered(mut v, 12.0, ui.FACE_SEMIBOLD, t.dim)
+            put(mut v, "pages", 0.0, h - 38.0) { mut v => v.text_box("n", "${page + 1} / $pages", .Fixed(w), .Hug, small) }
+        }
+        let mid = 66.0 + (h - 78.0) / 2.0 - 30.0
+        if page > 0 { put(mut v, "back", 24.0, mid) { mut v => turn(t, bloody.shell.icons.LEFT, "Previous page", -1, mut v) } }
+        if page + 1 < pages { put(mut v, "on", w - 50.0, mid) { mut v => turn(t, bloody.shell.icons.RIGHT, "Next page", 1, mut v) } }
+    }
+    let says = if !s.m.toast.is_empty() { s.m.toast.clone() } else if !s.m.marked.is_empty() { "${s.m.marked.len()} marked" }
+        else if s.m.edit is .Some(e) { if e.size { "Resizing" } else { "Moving" } } else { return }
+    let wide = less(says.len().to_f32() * 8.4 + 40.0, w - 80.0)
+    put(mut v, "toast", (w - wide) / 2.0, h - 62.0) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(rgb(t.text)), radius: 19.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.3, fade_enter: true, enter_dy: 8.0 })
+        v.col("t", ui.Box { w: .Fixed(wide), h: .Fixed(38.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            let ink = centered(mut v, 14.0, ui.FACE_SEMIBOLD, t.panel)
+            v.text_box("n", fit(says, wide - 20.0, 14.0), .Fixed(wide), .Hug, ink)
+            v.describe_live_polite()
+        }
+    }
+}
+
 /// Main sections, search and the menu along the bottom.
 priv fn dock(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
     let y = s.m.height - 64.0
-    let spots: Vec<(str, str, bloody.model.Msg, bool)> = []
-    let known = false
-    for i in 0..s.m.sections.len() {
-        let x = s.m.sections[i].clone()
-        if !(x is .Home || x is .All || x is .Favourites || x is .Recent) && i != s.m.section { continue }
-        if i == s.m.section { known = true }
-        spots.push((section_icon(s, x), s.m.name_of(x), .Tab(i), i == s.m.section))
-    }
-    let _ = known
-    spots.push((bloody.shell.icons.SEARCH, "Search", .Press(.Search), false))
-    spots.push((bloody.shell.icons.MENU, "Menu", .Press(.Menu), false))
+    let spots = tab_list(s)
     let wide = spots.len().to_f32() * 48.0 + 12.0
     put(mut v, "dock", (s.m.width - wide) / 2.0, y) { mut v =>
         let bar = card(mut v, t, 18.0)
         v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(52.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: bar }) { mut v =>
-            for x in spots {
+            for i in 0..spots.len() {
+                let x = spots[i]
                 v.stack(x.1, ui.Box { w: .Fixed(48.0), h: .Fixed(52.0) }) { mut v =>
+                    if s.m.bar == .Some(i) {
+                        put(mut v, "here", 3.0, 5.0) { mut v =>
+                            let st = v.style(ui.Style { radius: 15.0, border_w: 3.0, border: .Some(rgb(strong(t))) })
+                            v.rect("r", ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), style: st })
+                        }
+                    }
                     if x.3 { put(mut v, "on", 5.0, 7.0) { mut v => shaded(mut v, "g", 38.0, 38.0, 13.0, rgb(t.accent), rgb(t.accent2)) } }
                     put(mut v, "i", 12.0, 14.0) { mut v => icon(mut v, "g", x.0, 22.0, if x.3 { ink_on(t.accent2) } else { strong(t) }) }
                     hit(mut v, x.1, x.2)
@@ -382,7 +498,7 @@ priv fn dock(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
     }
     let side = (s.m.width - wide) / 2.0
     if side < 120.0 { return }
-    if s.m.current() is .Some(_) { put(mut v, "x", 18.0, y + 6.0) { mut v => hint(t, "X", bloody.shell.icons.INFO, "Game info", .Press(.Info), mut v) } }
+    if s.m.current() is .Some(_) { put(mut v, "x", 18.0, y + 6.0) { mut v => hint(t, if s.m.saved.flip { "Y" } else { "X" }, bloody.shell.icons.INFO, "Game info", .Press(.Info), mut v) } }
     let (page, pages) = s.m.pages()
     if pages > 1 {
         let small = font(mut v, 12.0, ui.FACE_SEMIBOLD, t.dim)
@@ -391,8 +507,7 @@ priv fn dock(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
         if page > 0 { put(mut v, "back", 1.0, h / 2.0 - 30.0) { mut v => turn(t, bloody.shell.icons.LEFT, "Previous page", -1, mut v) } }
         if page + 1 < pages { put(mut v, "on", s.m.width - 27.0, h / 2.0 - 30.0) { mut v => turn(t, bloody.shell.icons.RIGHT, "Next page", 1, mut v) } }
     }
-    put(mut v, "y", s.m.width - 92.0, y + 6.0) { mut v => hint(t, "Y", if s.m.on_home() { bloody.shell.icons.MOVE } else { bloody.shell.icons.CHECK },
-        if s.m.on_home() { "Change this item" } else { "Mark" }, .Press(.Mark), mut v) }
+    put(mut v, "y", s.m.width - 92.0, y + 6.0) { mut v => hint(t, if s.m.saved.flip { "X" } else { "Y" }, bloody.shell.icons.GEAR, "Options", .Press(.Mark), mut v) }
 }
 
 priv fn turn(t: bloody.theme.Theme, which: str, name: str, by: i64, mut v: ui.View<bloody.model.Msg>) {
@@ -492,6 +607,16 @@ priv fn tile(s: App, t: bloody.theme.Theme, game: u64, w: f32, h: f32, on: bool,
                 cover(s, t, game, w - edge * 2.0, h - edge * 2.0, mut v)
             }
         }
+        // Which console it is for, where games of several lie side by side.
+        if side > 80.0 && w == h && !s.m.games[game].art.is_empty() && !(s.m.sections[s.m.section] is .Platform(_)) {
+            let id = s.m.platforms[s.m.games[game].platform].id.clone()
+            let color = bloody.catalogue.folder_color(id)
+            put(mut v, "for", edge, edge) { mut v =>
+                let r = side * 0.17 - edge * 0.6
+                let st = v.style(ui.Style { bg: .Some(rgb(color)), radii: .Some(ui.CornerRadii { tl: r, tr: 0.0, br: r * 0.8, bl: 0.0 }) })
+                v.col("b", ui.Box { w: .Fixed(side * 0.25), h: .Fixed(side * 0.25), align: .Center, justify: .Center, style: st }) { mut v => icon(mut v, "i", console_icon(id), side * 0.17, ink_on(color)) }
+            }
+        }
         if s.m.marked.contains(s.m.games[game].key) {
             put(mut v, "tick", w - 27.0, -5.0) { mut v =>
                 v.stack("t", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v =>
@@ -529,7 +654,7 @@ priv fn games(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
     v.stack(if scrolls { "s${s.m.section}" } else { "s${s.m.section}p$first" }, ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
         if s.m.sel >= first && s.m.sel < end {
             let at = s.m.sel - first
-            ring(mut v, t, g.x + step * (at % g.cols).to_f32(), g.y + step * (at / g.cols).to_f32(), g.cell, g.cell, g.cell * 0.17, less(g.gap * 0.45, 9.0))
+            if s.m.bar is .None { ring(mut v, t, g.x + step * (at % g.cols).to_f32(), g.y + step * (at / g.cols).to_f32(), g.cell, g.cell, g.cell * 0.17, less(g.gap * 0.45, 9.0)) }
         }
         for i in first..end {
             let at = i - first
@@ -561,7 +686,7 @@ priv fn strip(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
                 let away = if d == 0 { 0.0 } else if flow { g.cell * 0.62 + (d - 1).to_f32() * g.cell * 0.31 + 24.0 }
                     else { g.cell / 2.0 + 34.0 + w / 2.0 + (d - 1).to_f32() * (w + g.gap) }
                 let x = s.m.width / 2.0 + (if left { -away } else { away }) - w / 2.0
-                if d == 0 { ring(mut v, t, x, mid - h / 2.0, w, h, g.cell * 0.17, 13.0) }
+                if d == 0 && s.m.bar is .None { ring(mut v, t, x, mid - h / 2.0, w, h, g.cell * 0.17, 13.0) }
                 // One that starts left of the screen hangs from its right edge.
                 if x + w <= 0.0 || x >= s.m.width { continue }
                 let from = more(x, 0.0)
@@ -597,7 +722,7 @@ priv fn home(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
         if s.m.focus < spots.len() {
             let (x, y) = s.m.corner(spots[s.m.focus])
             let (w, h) = s.m.extent(spots[s.m.focus])
-            ring(mut v, t, x, y, w, h, g.cell * 0.17, less(g.gap * 0.45, 9.0))
+            if s.m.bar is .None { ring(mut v, t, x, y, w, h, g.cell * 0.17, less(g.gap * 0.45, 9.0)) }
         }
         for i in 0..items.len() {
             if spots[i].page != page { continue }
@@ -779,7 +904,7 @@ priv fn details(s: App, t: bloody.theme.Theme, info: bloody.model.Info, mut v: u
     let enter = v.style(ui.Style { fade_enter: true, enter_dy: 12.0 })
     v.stack("info", ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
         put(mut v, "back", 14.0, 13.0) { mut v => header(t, "Game info", mut v) }
-        put(mut v, "status", w - 182.0, 13.0) { mut v => status(s, t, mut v) }
+        if !s.m.low() { put(mut v, "status", w - 182.0, 13.0) { mut v => status(s, t, mut v) } }
         let left = if wide { less(w * 0.34, h - 242.0) } else { less(w * 0.46, h * 0.26) }
         let lx = if wide { 24.0 } else { (w - left) / 2.0 }
         put(mut v, "cover", lx, 72.0) { mut v => tile(s, t, info.game, left, left, false, mut v) }
@@ -958,6 +1083,10 @@ priv fn act_icon(a: bloody.model.Act) -> str {
         .Covers | .Update => bloody.shell.icons.DOWN
         .Random => bloody.shell.icons.DICE
         .Still => bloody.shell.icons.STAR
+        .Mute => bloody.shell.icons.SOUND
+        .Flip => bloody.shell.icons.PAD
+        .Swap => bloody.shell.icons.TWIN
+        .Mark => bloody.shell.icons.CHECK
         .Add(k) => match k {
             .Clock | .Last | .Week => bloody.shell.icons.CLOCK, .Random => bloody.shell.icons.DICE, .Folder(_) => bloody.shell.icons.FOLDER
             .Console(id) => console_icon(id), .Recent => bloody.shell.icons.ALL, _ => bloody.shell.icons.PAD
@@ -1046,14 +1175,14 @@ priv fn settings(s: App, t: bloody.theme.Theme, menu: bloody.model.Menu, mut v: 
     let enter = v.style(ui.Style { fade_enter: true, enter_dy: 12.0 })
     v.stack("settings", ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
         put(mut v, "back", 14.0, 13.0) { mut v => header(t, "Settings", mut v) }
-        put(mut v, "status", w - 182.0, 13.0) { mut v => status(s, t, mut v) }
+        if !s.m.low() { put(mut v, "status", w - 182.0, 13.0) { mut v => status(s, t, mut v) } }
         for i in 0..bloody.model.PAGES.len() {
             let on = i == page
             put(mut v, "p$i", 14.0, 72.0 + i.to_f32() * 58.0) { mut v =>
                 let st = if on { card(mut v, t, 15.0) } else { v.style(ui.Style { radius: 15.0 }) }
                 v.stack("p", ui.Box { w: .Fixed(side), h: .Fixed(50.0), style: st }) { mut v =>
                     v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-                        icon(mut v, "i", [bloody.shell.icons.PAINT, bloody.shell.icons.LAYOUT, bloody.shell.icons.PAD, bloody.shell.icons.INFO][i], 24.0, if on { strong(t) } else { t.text })
+                        icon(mut v, "i", [bloody.shell.icons.PAINT, bloody.shell.icons.LAYOUT, bloody.shell.icons.PAD, bloody.shell.icons.FOLDER, bloody.shell.icons.INFO][i], 24.0, if on { strong(t) } else { t.text })
                         let name = font(mut v, 15.0, ui.FACE_SEMIBOLD, if on { strong(t) } else { t.text })
                         if !small { v.text("t", bloody.model.PAGES[i], name) }
                     }
@@ -1193,11 +1322,176 @@ priv fn beside(s: App, x: bloody.beside.Side, mut v: ui.View<bloody.model.Msg>) 
     }
 }
 
+// The large screen while the library is on the small one
+
+/// A bar that grows out of a side of the screen.
+priv fn edge_bar(mut v: ui.View<bloody.model.Msg>, t: bloody.theme.Theme, left: bool, r: f32) -> ui.StyleId {
+    let radii = if left { ui.CornerRadii { tl: 0.0, tr: r, br: r, bl: 0.0 } } else { ui.CornerRadii { tl: r, tr: 0.0, br: 0.0, bl: r } }
+    v.style(ui.Style { bg: .Some(faint(t.panel, 0.93)), radii: .Some(radii), shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: if t.dark { 0.45 } else { 0.2 } })
+}
+
+/// What is selected below, big, with the time and what the buttons do.
+priv fn stage(s: App, x: bloody.beside.Side, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h, t) = (s.m.width, s.m.height, x.theme.clone())
+    if !x.key.is_empty() { showcase(s, x, mut v) }
+    else if !x.title.is_empty() { console_card(x, w, h, mut v) }
+    else { resting(s, x, mut v) }
+    if !x.section.is_empty() && !(x.key.is_empty() && x.title.is_empty()) {
+        put(mut v, "where", 0.0, 16.0) { mut v =>
+            let st = edge_bar(mut v, t, true, 19.0)
+            let name = fit(x.section, 190.0, 15.0)
+            v.row("bar", ui.Box { w: .Hug, h: .Fixed(38.0), gap: 9.0, align: .Center, pad: ui.Insets { left: 18.0, right: 20.0 }, style: st }) { mut v =>
+                icon(mut v, "i", if x.section == "Home" { bloody.shell.icons.HOME } else if x.section == "Favourites" { bloody.shell.icons.HEART } else if x.section == "Recent" { bloody.shell.icons.CLOCK } else { bloody.shell.icons.ALL }, 19.0, strong(t))
+                let ink = font(mut v, 15.0, ui.FACE_SEMIBOLD, t.text)
+                v.text("t", name, ink)
+            }
+        }
+    }
+    v.col("status", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { top: 16.0 } }) { mut v =>
+        let st = edge_bar(mut v, t, false, 19.0)
+        v.row("bar", ui.Box { w: .Hug, h: .Fixed(38.0), gap: 10.0, align: .Center, pad: ui.Insets { left: 20.0, right: 18.0 }, style: st }) { mut v =>
+            icon(mut v, "wifi", bloody.shell.icons.WIFI, 18.0, if x.online { strong(t) } else { t.inset })
+            let ink = font(mut v, 15.0, ui.FACE_SEMIBOLD, t.text)
+            let small = font(mut v, 13.0, ui.FACE_SEMIBOLD, t.dim)
+            // The big clock is showing otherwise.
+            if !x.key.is_empty() || !x.title.is_empty() {
+                v.text("t", clock(x.now, x.tz), ink)
+                v.text("d", date(bloody.store.day_of(x.now, x.tz)), small)
+            }
+            let low = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(rgb(if x.battery > 15 { t.dim } else { 0xE5484D })) })
+            v.text("b", "${x.battery}%", low)
+            if x.charging { icon(mut v, "bolt", bloody.shell.icons.BOLT, 13.0, strong(t)) }
+        }
+    }
+    if x.hints.is_empty() { return }
+    v.col("hints", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { bottom: 14.0 } }) { mut v =>
+        let st = edge_bar(mut v, t, false, 20.0)
+        v.row("bar", ui.Box { w: .Hug, h: .Fixed(40.0), gap: 16.0, align: .Center, pad: ui.Insets { left: 20.0, right: 18.0 }, style: st }) { mut v =>
+            for i in 0..x.hints.len() {
+                v.row_ix(i, ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    key_cap(mut v, "k", x.hints[i].0, t)
+                    let ink = font(mut v, 14.0, ui.FACE_SEMIBOLD, t.text)
+                    v.text("t", x.hints[i].1, ink)
+                }
+            }
+        }
+    }
+}
+
+/// A coloured pill with an icon and a word.
+priv fn pill(which: str, words: str, top: u32, low: u32, mut v: ui.View<bloody.model.Msg>) {
+    let st = v.style(ui.Style { radius: 17.0, gradient: .Some(ui.Gradient { from: rgb(top), to: rgb(low), vertical: true }), shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.28 })
+    v.row(which, ui.Box { w: .Hug, h: .Fixed(34.0), gap: 7.0, align: .Center, pad: ui.Insets.xy(13.0, 0.0), style: st }) { mut v =>
+        icon(mut v, "i", which, 18.0, 0xFFFFFF)
+        let ink = font(mut v, 13.0, ui.FACE_SEMIBOLD, 0xFFFFFF)
+        v.text("t", words, ink)
+    }
+}
+
+/// The selected game: its wide picture if a scraper left one, or its cover over a blur of itself.
+priv fn showcase(s: App, x: bloody.beside.Side, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h, t) = (s.m.width, s.m.height, x.theme.clone())
+    let under = tint(bloody.catalogue.folder_color(x.console), t)
+    shaded(mut v, "shade", w, h, 0.0, rgb(under), rgb(bloody.theme.mix(under, t.back2, 150)))
+    let wide = s.find_art(s.about.fanart)
+    if !s.about.fanart.is_empty() && wide is .Some(i) { fill(mut v, "fan", s.art[i], w, h, 1.0) }
+    else if s.find_art("blur:${x.art}") is .Some(i) { fill(mut v, "blur", s.art[i], w, h, 0.5) }
+    let pictured = !s.about.fanart.is_empty() && wide is .Some(_) && !x.open
+    let size: f32 = if pictured { 150.0 } else { 236.0 }
+    let (left, top) = (44.0f32, if pictured { h - 104.0 - 18.0 - size } else { (h - 104.0 + 60.0 - size) / 2.0 })
+    put(mut v, "cover", left, top) { mut v => frame(s, t, x.art, x.title, x.console, size, mut v) }
+    let lx = left + size + 26.0
+    let room = if pictured { less(w - lx - 40.0, 400.0) } else { w - lx - 40.0 }
+    let bare = s.about.about.is_empty() && !pictured
+    let tall: f32 = if bare { if x.title.len() > 26 { 122.0 } else { 104.0 } } else { size }
+    put(mut v, "words", lx, top + (size - tall) / 2.0) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(faint(t.panel, if x.open { 0.95 } else { 0.84 })), radius: 24.0, shadow_blur: 9.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.4 } else { 0.16 } })
+        v.col("card", ui.Box { w: .Fixed(room), h: .Fixed(tall), gap: 5.0, justify: if s.about.about.is_empty() { .Center } else { .Start }, pad: ui.Insets.xy(22.0, 16.0), style: st }) { mut v =>
+            let inner = room - 44.0
+            if !x.open && s.find_art(s.about.logo) is .Some(i) && !s.about.logo.is_empty() {
+                let a = s.art[i]
+                let k = less(inner / a.w, (size - 62.0) * 0.6 / a.h)
+                v.image("logo", ui.Size.new(a.w * k, a.h * k), ui.ImageId { raw: a.id.to_u32() })
+            } else {
+                let pt: f32 = if x.title.len() > 26 || pictured { 22.0 } else { 29.0 }
+                let big = font(mut v, pt, ui.FACE_SEMIBOLD, strong(t))
+                v.text_box("title", fit(x.title, inner * 1.8, pt), .Fixed(inner), .Hug, big)
+                v.describe_heading()
+            }
+            v.row("meta", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                icon(mut v, "i", console_icon(x.console), 20.0, t.dim)
+                let line = x.platform.clone()
+                for more_ in [s.about.maker.clone(), s.about.released.clone()] { if !more_.is_empty() { line = "$line  ·  $more_" } }
+                let small = font(mut v, 14.0, ui.FACE_SEMIBOLD, t.dim)
+                v.text("t", fit(line, inner - 30.0, 14.0), small)
+            }
+            if !s.about.about.is_empty() && !pictured {
+                let rows = ((size - 110.0) / 21.0).to_u64().to_f32()
+                let body = font(mut v, 14.0, ui.FACE_REGULAR, t.text)
+                v.text_box("t", fit(s.about.about, inner * (rows - 0.3), 14.0), .Fixed(inner), .Hug, body)
+            }
+        }
+    }
+    put(mut v, "pills", left, h - 104.0) { mut v =>
+        v.row("r", ui.Box { w: .Hug, h: .Fixed(34.0), gap: 10.0 }) { mut v =>
+            if x.favourite { pill(bloody.shell.icons.HEART, "Favourite", 0xFF8FA0, 0xE8486A, mut v) }
+            for f in x.facts {
+                match f.0 {
+                    "Played" => pill(bloody.shell.icons.CLOCK, if f.1 == "Not yet" { "Not played yet" } else { f.1 }, 0x7DB9FF, 0x4287EE, mut v)
+                    "Last played" => pill(bloody.shell.icons.AGAIN, f.1, 0x9A8CFF, 0x6A55E6, mut v)
+                    _ => pill(bloody.shell.icons.PAD, fit(f.1, 170.0, 13.0), 0x54CFA0, 0x17996F, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// A console's colour as a backdrop.
+priv fn tint(color: u32, t: bloody.theme.Theme) -> u32 {
+    if t.dark { bloody.theme.mix(color, 0x101014, 190) } else { bloody.theme.mix(color, 0xFFFFFF, 150) }
+}
+
+/// A console or folder: its icon on a big screen in its colour.
+priv fn console_card(x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    let color = if x.console.is_empty() { OWN_FOLDER } else { bloody.catalogue.folder_color(x.console) }
+    let which = if x.console.is_empty() { bloody.shell.icons.FOLDER } else { console_icon(x.console) }
+    let under = tint(color, t)
+    shaded(mut v, "shade", w, h, 0.0, rgb(under), rgb(bloody.theme.mix(under, t.back2, 150)))
+    let ink = ink_on(color)
+    let (cw, ch) = (500.0f32, 278.0f32)
+    put(mut v, "screen", (w - cw) / 2.0, 76.0) { mut v =>
+        let glow = v.style(ui.Style { radius: 40.0, bg: .Some(faint(0xFFFFFF, if t.dark { 0.8 } else { 0.95 })), shadow_blur: 24.0, shadow_dy: 4.0, shadow_alpha: 0.35, fade_enter: true })
+        v.stack("g", ui.Box { w: .Fixed(cw), h: .Fixed(ch), style: glow }) { mut v =>
+            put(mut v, "in", 5.0, 5.0) { mut v =>
+                let clip = v.style(ui.Style { radius: 35.0, clip_children: true })
+                let (iw, ih) = (cw - 10.0, ch - 10.0)
+                v.stack("c", ui.Box { w: .Fixed(iw), h: .Fixed(ih), style: clip }) { mut v =>
+                    shaded(mut v, "s", iw, ih, 0.0, rgb(bloody.theme.mix(color, 0xFFFFFF, 80)), rgb(bloody.theme.mix(color, 0, 26)))
+                    // The same icon, faint, scattered around.
+                    let soft = bloody.theme.mix(color, 0xFFFFFF, 58)
+                    let spots: [(f32, f32, f32); 6] = [(18.0, 20.0, 66.0), (34.0, 176.0, 84.0), (118.0, 108.0, 38.0), (398.0, 14.0, 78.0), (374.0, 184.0, 62.0), (336.0, 116.0, 34.0)]
+                    for i in 0..6u64 { put(mut v, "f$i", spots[i].0, spots[i].1) { mut v => icon(mut v, "i", which, spots[i].2, soft) } }
+                    v.col("mid", ui.Box { w: .Fixed(iw), h: .Fixed(ih), align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+                        icon(mut v, "i", which, 108.0, ink)
+                        let big = centered(mut v, if x.title.len() > 24 { 22.0 } else { 28.0 }, ui.FACE_SEMIBOLD, ink)
+                        v.text_box("t", fit(x.title, iw - 60.0, 22.0), .Fixed(iw), .Hug, big)
+                        v.describe_heading()
+                        let small = centered(mut v, 15.0, ui.FACE_SEMIBOLD, ink)
+                        v.text_box("n", x.note, .Fixed(iw), .Hug, small)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The time and recent games, when no game is selected.
 priv fn resting(s: App, x: bloody.beside.Side, mut v: ui.View<bloody.model.Msg>) {
     let (w, h, t) = (s.m.width, s.m.height, x.theme.clone())
     shaded(mut v, "shade", w, h, 0.0, rgb(t.back), rgb(t.back2))
     let some = !x.recent.is_empty()
+    let low: f32 = if w >= 700.0 { 58.0 } else { 0.0 }
     put(mut v, "clock", 0.0, if some { h * 0.12 } else { h * 0.32 }) { mut v =>
         v.col("c", ui.Box { w: .Fixed(w), h: .Hug, align: .Center }) { mut v =>
             let big = centered(mut v, 76.0, ui.FACE_SEMIBOLD, strong(t))
@@ -1207,10 +1501,10 @@ priv fn resting(s: App, x: bloody.beside.Side, mut v: ui.View<bloody.model.Msg>)
         }
     }
     if !some { return }
-    let size = less((w - 48.0 - 54.0 - 36.0) / 4.0, h * 0.3)
+    let size = less((w - 48.0 - 54.0 - 36.0) / 4.0, h * if low > 0.0 { 0.24 } else { 0.3 })
     let wide = w - 48.0
     let tall = size + 66.0
-    put(mut v, "recent", 24.0, h - tall - 24.0) { mut v =>
+    put(mut v, "recent", 24.0, h - tall - 24.0 - low) { mut v =>
         let box_ = card(mut v, t, 22.0)
         v.stack("card", ui.Box { w: .Fixed(wide), h: .Fixed(tall), style: box_ }) { mut v =>
             put(mut v, "t", 18.0, 13.0) { mut v => let name = font(mut v, 15.0, ui.FACE_SEMIBOLD, t.text); v.text("t", "Recently played", name) }

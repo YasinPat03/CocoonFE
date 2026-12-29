@@ -32,11 +32,115 @@ test "moves through pages and stops at the ends" {
     m.page(1)
     m.page(1)
     assert m.sel == 20 && m.shown() == (20, 23)
-    m.sel = 19
-    m.press(.Down)
-    assert m.sel == 22
     m.page(-1)
-    assert m.sel == 12
+    assert m.sel == 10
+    // Down stays on the page; Right off its edge lands on the same row of the next one, and Left comes back.
+    m.press(.Down)
+    m.press(.Down)
+    assert m.sel == 15
+    m.sel = 4
+    m.press(.Right)
+    assert m.sel == 10
+    m.press(.Left)
+    assert m.sel == 4
+    m.sel = 19
+    m.press(.Right)
+    assert m.sel == 22
+    m.press(.Right)
+    assert m.sel == 22
+}
+
+test "Up from the top row reaches the tabs, and Down comes back" {
+    let m = library(12)
+    m.sel = 2
+    m.press(.Up)
+    assert m.bar == .Some(1) && m.sel == 2
+    m.press(.Down)
+    assert m.bar is .None && m.section == 1 && m.sel == 2
+    m.press(.Up)
+    m.press(.Left)
+    assert m.bar == .Some(0) && m.section == 0
+    m.press(.Left)
+    assert m.bar == .Some(0)
+    for _ in 0..9 { m.press(.Right) }
+    assert m.bar == .Some(m.tabs().len() + 1)
+    m.press(.Accept)
+    assert m.bar is .None && m.menus.len() == 1
+    m.press(.Back)
+    m.go(0)
+    m.press(.Next)
+    assert m.section == 1
+    m.press(.Prev)
+    m.press(.Prev)
+    assert m.section == m.tabs()[m.tabs().len() - 1]
+}
+
+test "says what the buttons do, with the letters on them" {
+    let m = library(3)
+    assert m.hints() == [("A", "Play"), ("B", "Home"), ("X", "Details"), ("Y", "Options"), ("Start", "Menu")]
+    m.act(.Flip)
+    assert m.hints()[0].0 == "B" && m.hints()[1].0 == "A"
+    m.press(.Mark)
+    assert m.menus.len() == 1 && m.hints() == [("B", "Choose"), ("A", "Back")]
+}
+
+/// Presses a button and says which sound it made.
+priv fn cue(mut m: bloody.model.Model, b: bloody.model.Button) -> str {
+    m.cue = ""
+    m.on(.Press(b))
+    m.cue.clone()
+}
+
+test "each kind of move has its own sound" {
+    let m = library(23)
+    assert cue(mut m, .Right) == "move"
+    assert cue(mut m, .Left) == "move"
+    // The edge is heard once, not for as long as the direction is held.
+    assert cue(mut m, .Left) == "stop"
+    assert cue(mut m, .Left) == ""
+    m.sel = 4
+    assert cue(mut m, .Right) == "page"
+    assert cue(mut m, .Menu) == "open"
+    assert cue(mut m, .Down) == "move"
+    assert cue(mut m, .Back) == "back"
+    assert cue(mut m, .Next) == "tab"
+    m.go(1)
+    assert cue(mut m, .Accept) == "start"
+    let q = library(3)
+    q.act(.Mute)
+    q.cue = ""
+    q.on(.Press(.Right))
+    assert q.cue.is_empty() && q.sel == 1
+}
+
+test "a view that starts over goes back to its place" {
+    let m = library(23)
+    m.sel = 17
+    let place = m.place_of()
+    let n = library(23)
+    n.go(0)
+    n.resume = place
+    n.resumed()
+    assert n.section == 1 && n.sel == 17 && n.resume.is_empty()
+    n.resume = "Gone\n99\nnowhere"
+    n.resumed()
+    assert n.section == 1 && n.sel == 17
+}
+
+test "on the small screen the grid fills it, twelve to a page" {
+    let m = library(30)
+    m.saved.columns = 0
+    m.width = 640.0
+    m.height = 480.0
+    m.other = "large"
+    let g = m.grid()
+    assert m.low() && g.cols == 4 && g.rows == 3
+    assert g.x >= 14.0 && g.x + (g.cell + g.gap) * 4.0 - g.gap <= 626.0
+    assert g.y >= 66.0 && g.y + (g.cell + g.gap) * 3.0 - g.gap <= 440.0
+    m.go(0)
+    let (items, spots) = m.board()
+    assert items.len() == spots.len() && spots[0].w == 2
+    for x in spots { assert x.x + x.w <= 4 && x.y + x.h <= 3 }
 }
 
 test "plays with the installed player and records the session" {
@@ -154,7 +258,7 @@ test "a picked player beats the installed one, for the game or its platform" {
 
 test "marks games and puts them in a new folder" {
     let m = library(4)
-    m.press(.Mark)
+    m.act(.Mark)
     m.press(.Right)
     m.press(.Accept)
     assert m.marked.len() == 2
@@ -211,6 +315,8 @@ test "every button is safe on an empty library and in every menu" {
             if m.saved.boards.len() > 9 { assert false }
             let (a, b) = m.shown()
             assert a <= b && b <= m.items.len() && m.section < m.sections.len()
+            if m.bar is .Some(at) { assert at < m.tabs().len() + 2 && m.menus.is_empty() }
+            m.cue = ""
             if n > 0 && m.saved.hidden.len() == n { m.act(.Unhide) }
         }
     }
@@ -281,4 +387,17 @@ test "with no game selected the second screen has the latest ones" {
     m.go(0)
     let s = m.side()
     assert s.key.is_empty() && [r.key.clone() for r in s.recent] == ["gba/3.gba", "gba/2.gba", "gba/1.gba", "gba/0.gba"]
+}
+
+test "the folder picker reaches memory cards and comes back" {
+    let m = bloody.model.Model { granted: true, ready: true, scanned: true }
+    m.drives = "/storage/1234-ABCD\tSD card\n"
+    m.browsed("/storage/emulated/0", ["Music", "ROMs"])
+    assert [r.label.clone() for r in m.menus[0].rows] == ["Use this folder", "SD card", "Music", "ROMs"]
+    assert m.menus[0].rows[0].note == "Internal storage"
+    m.browsed("/storage/1234-ABCD", ["roms"])
+    assert m.menus.len() == 1 && [r.label.clone() for r in m.menus[0].rows] == ["Use this folder", "Internal storage", "roms"]
+    assert m.menus[0].rows[0].note == "SD card"
+    m.browsed("/storage/1234-ABCD/roms", [])
+    assert [r.label.clone() for r in m.menus[0].rows] == ["Use this folder", "Up"] && m.menus[0].rows[0].note == "roms"
 }

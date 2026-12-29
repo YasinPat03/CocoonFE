@@ -21,6 +21,12 @@ pub struct Side {
     /// Where the game opens: "large" or "small".
     pub screen: str = ""
     pub facts: Vec<(str, str)> = []
+    /// A line under the title when it isn't a game: how many a console has.
+    pub note: str = ""
+    /// The name of the library's section.
+    pub section: str = ""
+    /// What the buttons do now: the button and a word.
+    pub hints: Vec<(str, str)> = []
     pub recent: Vec<Small> = []
     pub since: u64 = 0
     pub now: u64 = 0
@@ -45,6 +51,7 @@ pub fn Side.node(s: Side) -> cocoon.node.Node {
         words("path", s.path), words("root", s.root), words("console", s.console), words("platform", s.platform),
         pair("favourite", .Bool(s.favourite)), pair("open", .Bool(s.open)), words("screen", s.screen),
         pair("facts", .List([.List([.Text(f.0.clone()), .Text(f.1.clone())]) for f in s.facts])),
+        words("note", s.note), words("section", s.section), pair("hints", .List([.List([.Text(f.0.clone()), .Text(f.1.clone())]) for f in s.hints])),
         pair("recent", .List([.Map([words("key", r.key), words("title", r.title), words("art", r.art), words("console", r.console)]) for r in s.recent])),
         pair("since", .Int("${s.since}")), pair("now", .Int("${s.now}")), pair("tz", .Int("${s.tz}")),
         pair("battery", .Int("${s.battery}")), pair("charging", .Bool(s.charging)), pair("online", .Bool(s.online)), pair("games", .Int("${s.games}")),
@@ -59,11 +66,16 @@ pub fn read(n: cocoon.node.Node) -> Side {
         console: bloody.catalogue.text(n, "console"), platform: bloody.catalogue.text(n, "platform")
         favourite: yes(n, "favourite"), open: yes(n, "open"), screen: bloody.catalogue.text(n, "screen")
         since: number(n, "since"), now: number(n, "now"), tz: std.num.parse_i64(bloody.catalogue.text(n, "tz")) ?? 0
+        note: bloody.catalogue.text(n, "note"), section: bloody.catalogue.text(n, "section")
         battery: number(n, "battery"), charging: yes(n, "charging"), online: yes(n, "online"), games: number(n, "games")
     }
     for f in n.items_at("facts") {
         let two = f.items()
         if two.len() == 2 { s.facts.push((two[0].show(), two[1].show())) }
+    }
+    for f in n.items_at("hints") {
+        let two = f.items()
+        if two.len() == 2 { s.hints.push((two[0].show(), two[1].show())) }
     }
     for r in n.items_at("recent") {
         s.recent.push(Small { key: bloody.catalogue.text(r, "key"), title: bloody.catalogue.text(r, "title"), art: bloody.catalogue.text(r, "art"), console: bloody.catalogue.text(r, "console") })
@@ -77,7 +89,7 @@ pub fn read(n: cocoon.node.Node) -> Side {
 
 test "arrives as it was sent" {
     let s = Side { playing: true, key: "gba/a \"b\".gba", title: "A", art: "/x.png", path: "/r/gba/a.gba", root: "/r", console: "gba", platform: "Game Boy Advance"
-        favourite: true, screen: "small", facts: [("Played", "5m")], recent: [Small { key: "k", title: "t", art: "", console: "snes" }], since: 5, now: 65, tz: -3600
+        favourite: true, screen: "small", facts: [("Played", "5m")], note: "n", section: "All games", hints: [("A", "Play")], recent: [Small { key: "k", title: "t", art: "", console: "snes" }], since: 5, now: 65, tz: -3600
         battery: 80, charging: true, games: 3 }
     let out = std.bytes.Bytes.new()
     cocoon.node.push_json(mut out, s.node())

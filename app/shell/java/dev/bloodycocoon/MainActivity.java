@@ -18,8 +18,12 @@ import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.provider.Settings;
 import android.text.InputType;
 import android.util.DisplayMetrics;
@@ -39,6 +43,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -65,12 +71,21 @@ public final class MainActivity extends Activity {
 
     private final ExecutorService pictures = Executors.newFixedThreadPool(2);
     private final ExecutorService network = Executors.newSingleThreadExecutor();
-    private BloodView view;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    /** The library, which may be in {@link Beside}'s window. Null until that window exists. */
+    private volatile BloodView view;
+    /** What came for the library while it had no window. */
+    private final List<Object[]> waiting = new ArrayList<>();
     private GestureDetector touch;
     private Widgets widgets;
-    private boolean started;
+    private Sounds sounds;
     private long screenOff, away;
-    private Object stay;
+    /** Where the library was, for when its view has to be made again. */
+    private volatile String place = "";
+    /** Back has something to close in the library. */
+    private volatile boolean busy;
+    /** An Android screen is open that answers to the library. */
+    private boolean asking;
     private int playing = NOWHERE;
     private boolean moving, showing;
     private long restAt;
@@ -96,16 +111,8 @@ public final class MainActivity extends Activity {
         MainActivity old = current.get();
         if (old != null) old.finishAndRemoveTask();
         current = new WeakReference<>(this);
-        view = new BloodView(this);
-        view.setId(1);
-        view.setKeepScreenOn(false);
         widgets = new Widgets(this);
-        FrameLayout both = new FrameLayout(this);
-        both.addView(view);
-        both.addView(widgets.layer);
-        setContentView(both);
-        view.setSystemUiVisibility(FULL);
-        view.requestFocus();
+        sounds = new Sounds(this);
         touch = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
                 if (from != null && Math.abs(to.getX() - from.getX()) > 80 && Math.abs(vx) > Math.abs(vy) * 1.5f) {
@@ -117,7 +124,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onLongPress(MotionEvent e) {
                 widgets.release();
-                float scale = getResources().getDisplayMetrics().density;
+                float scale = view.getResources().getDisplayMetrics().density;
                 post(HOLD, put(put(new JSONObject(), "x", (int) (e.getX() / scale)), "y", (int) (e.getY() / scale)));
             }
         });
@@ -127,6 +134,11 @@ public final class MainActivity extends Activity {
         filter.addAction(Intent.ACTION_POWER_CONNECTED);
         filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
         registerReceiver(watch, filter);
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, this::back);
+        }
+        lower = belongsLower();
+        fill();
         getSystemService(DisplayManager.class).registerDisplayListener(displays, null);
     }
 
@@ -138,15 +150,78 @@ public final class MainActivity extends Activity {
         @Override public void onDisplayChanged(int id) { }
     };
 
-    private void screens() { if (showing) { beside(); status(STATUS); } }
+    private void screens() { if (showing) { seat(); status(STATUS); } }
+
+    /** The library is in {@link Beside}'s window, and what goes with it in this one. */
+    private boolean lower;
+
+    boolean lower() { return lower; }
+
+    /** The library belongs on the smaller screen, the bottom one, unless the person swapped them. */
+    private boolean belongsLower() {
+        Display other = otherDisplay();
+        return other != null && (inches(other) < inches(here())) != getPreferences(0).getBoolean("swapped", false);
+    }
+
+    /** Puts the library on the screen it belongs on, and sees that the other screen shows what goes with it. */
+    private void seat() {
+        boolean to = belongsLower();
+        if (to != lower) {
+            lower = to;
+            fill();
+            if (Beside.current.get() != null) Beside.current.get().fill();
+        }
+        beside();
+    }
+
+    private void fill() {
+        if (!lower) setContentView(library(this));
+        else {
+            view = null;
+            setContentView(new Glance(this).view);
+        }
+    }
+
+    private void swap() {
+        getPreferences(0).edit().putBoolean("swapped", !getPreferences(0).getBoolean("swapped", false)).apply();
+        seat();
+    }
+
+    /** Makes the library's view for a window. It starts from where the last one was. */
+    View library(Activity in) {
+        BloodView made = new BloodView(in);
+        made.setId(1);
+        made.setKeepScreenOn(false);
+        FrameLayout both = new FrameLayout(in);
+        both.addView(made);
+        both.addView(widgets.layer(in));
+        both.setSystemUiVisibility(FULL);
+        made.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) { attached(made); }
+            @Override public void onViewDetachedFromWindow(View v) { if (view == made) view = null; }
+        });
+        return both;
+    }
+
+    private void attached(BloodView made) {
+        busy = false;
+        view = made;
+        status(START);
+        List<Object[]> late;
+        synchronized (waiting) { late = new ArrayList<>(waiting); waiting.clear(); }
+        for (Object[] x : late) send((Integer) x[0], (byte[]) x[1]);
+    }
 
     private Display here() { return Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay(); }
 
-    /** The first screen that apps may use besides the library's, or null. */
+    /** The first screen that apps may use besides this window's, or null. */
     Display otherDisplay() {
         Display here = here();
         if (Build.VERSION.SDK_INT < 30 || here == null) return null;
-        for (Display d : getSystemService(DisplayManager.class).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
+        DisplayManager all = getSystemService(DisplayManager.class);
+        // Another launcher may have opened this app on the second screen.
+        if (here.getDisplayId() != Display.DEFAULT_DISPLAY) return all.getDisplay(Display.DEFAULT_DISPLAY);
+        for (Display d : all.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
             if (d.getDisplayId() != here.getDisplayId() && (d.getFlags() & Display.FLAG_PRIVATE) == 0) return d;
         }
         return null;
@@ -167,10 +242,21 @@ public final class MainActivity extends Activity {
             there.finish();
         }
         if (other == null) return;
+        main.removeCallbacks(alone);
+        main.postDelayed(alone, 2000);
         try {
             startActivity(new Intent(this, Beside.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION),
                     ActivityOptions.makeBasic().setLaunchDisplayId(other.getDisplayId()).toBundle());
-        } catch (SecurityException e) { /* This screen is closed to apps. */ }
+        } catch (SecurityException e) { alone(); }
+    }
+
+    private final Runnable alone = this::alone;
+
+    /** The other screen turned out to be closed to apps, so the library comes here. */
+    private void alone() {
+        if (!lower || !showing || Beside.current.get() != null) return;
+        lower = false;
+        fill();
     }
 
     /** The other screen is showing {@link Beside} again, so a game there has ended. */
@@ -202,9 +288,6 @@ public final class MainActivity extends Activity {
 
     boolean playingHere() { return playing == HERE; }
 
-    /** Has buttons go to this screen. Does nothing during a game. */
-    void front() { if (playing == NOWHERE && showing) toFront(); }
-
     private void toFront() {
         startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_ANIMATION),
                 here() == null ? null : ActivityOptions.makeBasic().setLaunchDisplayId(here().getDisplayId()).toBundle());
@@ -224,16 +307,16 @@ public final class MainActivity extends Activity {
 
     /** Moves the background ten times a second, until nobody has touched the device for a while. */
     private void drift() {
-        view.removeCallbacks(drift);
+        main.removeCallbacks(drift);
         if (!moving || !showing || SystemClock.elapsedRealtime() > restAt) return;
         send(DRIFT, null);
-        view.postDelayed(drift, 100);
+        main.postDelayed(drift, 100);
     }
 
     private void active() {
         restAt = SystemClock.elapsedRealtime() + 12000;
-        view.removeCallbacks(drift);
-        view.postDelayed(drift, 100);
+        main.removeCallbacks(drift);
+        main.postDelayed(drift, 100);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -251,7 +334,7 @@ public final class MainActivity extends Activity {
         widgets.stop();
         // Leaving for something other than a game, or for sleep, gives the other screen back.
         Beside there = Beside.current.get();
-        if (there != null && playing == NOWHERE && getSystemService(PowerManager.class).isInteractive()) there.finish();
+        if (there != null && playing == NOWHERE && !asking && getSystemService(PowerManager.class).isInteractive()) there.finish();
         super.onStop();
     }
 
@@ -269,7 +352,8 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         unregisterReceiver(watch);
         getSystemService(DisplayManager.class).unregisterDisplayListener(displays);
-        view.removeCallbacks(again);
+        main.removeCallbacksAndMessages(null);
+        sounds.close();
         if (current.get() == this && Beside.current.get() != null) Beside.current.get().finish();
         pictures.shutdownNow();
         network.shutdownNow();
@@ -279,17 +363,16 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         current = new WeakReference<>(this);
-        holdBack();
+        asking = false;
         wake();
         // Back in front, so a game here has ended. So has one whose screen went away.
         if (playing == HERE || otherDisplay() == null) playing = NOWHERE;
         refuse(this, playing == OTHER && !front);
         if (Beside.current.get() != null) Beside.current.get().refuse();
         // Waking up beside a game on the other screen isn't coming back from it.
-        status(!started ? START : playing == OTHER ? STATUS : BACK_AGAIN);
-        started = true;
+        status(playing == OTHER ? STATUS : BACK_AGAIN);
         showing = true;
-        beside();
+        seat();
         active();
     }
 
@@ -300,29 +383,16 @@ public final class MainActivity extends Activity {
         return home != null && getPackageName().equals(home.activityInfo.packageName);
     }
 
-    @Override public void onBackPressed() { if (!isHome()) super.onBackPressed(); }
+    @Override public void onBackPressed() { back(); }
 
-    /** From Android 13 Back goes to a callback instead. BloodView's own is added later, so it still goes first. */
-    private void holdBack() {
-        if (Build.VERSION.SDK_INT < 33) return;
-        boolean home = isHome();
-        if (home == (stay != null)) return;
-        android.window.OnBackInvokedDispatcher to = getOnBackInvokedDispatcher();
-        if (home) {
-            android.window.OnBackInvokedCallback nothing = () -> { };
-            stay = nothing;
-            to.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, nothing);
-        } else {
-            to.unregisterOnBackInvokedCallback((android.window.OnBackInvokedCallback) stay);
-            stay = null;
-        }
+    /** Back, on either screen. */
+    void back() {
+        if (busy) press(5); else if (!isHome()) moveTaskToBack(true);
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) {
-            view.setSystemUiVisibility(FULL);
-        }
+        if (focused) getWindow().getDecorView().setSystemUiVisibility(FULL);
     }
 
     // Input
@@ -379,25 +449,23 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    void back() { press(5); }
-
     private void press(int b) { send(BUTTON, new byte[] { (byte) b }); }
 
     /** Presses `way` now and, while it is held, again and again. -1 lets go. */
     private void stick(int way) {
-        view.removeCallbacks(again);
+        main.removeCallbacks(again);
         stick = way;
         if (way < 0) return;
         stickAt = SystemClock.uptimeMillis();
         press(way);
-        view.postDelayed(again, 380);
+        main.postDelayed(again, 380);
     }
 
     private void again() {
         if (stick < 0 || !showing) return;
         active();
         press(stick);
-        view.postDelayed(again, 80);
+        main.postDelayed(again, 80);
     }
 
     /** Turns the hat and left stick into presses. */
@@ -417,16 +485,24 @@ public final class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
-        active();
-        touch.onTouchEvent(e);
+        if (lower) active(); else touched(e);
         return super.dispatchTouchEvent(e);
+    }
+
+    /** A touch on the library, in whichever window it is. */
+    void touched(MotionEvent e) {
+        active();
+        if (view != null) touch.onTouchEvent(e);
     }
 
     // To Blood
 
-    /** The view takes events once its thread runs, a moment after the Activity resumes. */
     private void send(int code, byte[] data) {
-        if (!view.postEvent(code, data) && !isDestroyed()) view.postDelayed(() -> send(code, data), 4);
+        BloodView to = view;
+        if (to != null && to.postEvent(code, data)) return;
+        // The library asks for these itself when it starts.
+        if (code == DRIFT || code == STATUS || code == START || code == BACK_AGAIN || code == BUTTON) return;
+        synchronized (waiting) { waiting.add(new Object[] { code, data }); }
     }
 
     private static JSONObject put(JSONObject o, String key, Object value) {
@@ -442,6 +518,17 @@ public final class MainActivity extends Activity {
                 : checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** Memory cards and USB drives: a line for each, with its path, a tab and its name. */
+    private String drives() {
+        StringBuilder s = new StringBuilder();
+        for (StorageVolume v : getSystemService(StorageManager.class).getStorageVolumes()) {
+            if (v.isPrimary() || v.getUuid() == null || !v.getState().startsWith(Environment.MEDIA_MOUNTED)) continue;
+            File at = Build.VERSION.SDK_INT >= 30 ? v.getDirectory() : new File("/storage/" + v.getUuid());
+            if (at != null) s.append(at.getPath()).append('\t').append(v.getDescription(this)).append('\n');
+        }
+        return s.toString();
+    }
+
     private void status(int code) {
         long now = System.currentTimeMillis();
         BatteryManager battery = getSystemService(BatteryManager.class);
@@ -451,12 +538,16 @@ public final class MainActivity extends Activity {
         put(o, "battery", battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
         put(o, "charging", battery.isCharging());
         Display other = otherDisplay();
-        put(o, "other", other == null ? "" : inches(other) > inches(here()) ? "large" : "small");
+        put(o, "other", other == null ? "" : (inches(other) > inches(here())) != lower ? "large" : "small");
         put(o, "granted", granted());
         put(o, "online", getSystemService(ConnectivityManager.class).getActiveNetwork() != null);
+        put(o, "drives", drives());
         put(o, "night", (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
-        if (code == BACK_AGAIN) put(o, "away", away / 1000);
+        if (code != STATUS) put(o, "away", away / 1000);
         if (code == START) {
+            put(o, "playing", playing != NOWHERE);
+            put(o, "covers", playing == (lower ? OTHER : HERE));
+            put(o, "place", place);
             unpack();
             put(o, "home", getFilesDir().getPath());
         }
@@ -495,14 +586,18 @@ public final class MainActivity extends Activity {
             switch (c.getString("do")) {
                 case "picture": a.pictures.execute(() -> a.picture(c.optString("path"), c.optInt("size", 256), c.optBoolean("second"))); break;
                 case "side": {
-                    Beside.latest = data;
-                    a.runOnUiThread(() -> { Beside there = Beside.current.get(); if (there != null) there.refresh(); });
+                    Glance.latest = data;
+                    Glance there = Glance.current.get();
+                    if (there != null) there.refresh();
                     break;
                 }
                 case "say": {
                     if (c.optString("what").equals("library")) a.runOnUiThread(a::library); else a.post(SAID, c);
                     break;
                 }
+                case "sound": a.sounds.play(c.optString("name")); break;
+                case "place": a.place = c.optString("at"); a.busy = c.optBoolean("busy"); break;
+                case "swap": a.runOnUiThread(a::swap); break;
                 case "apps": a.pictures.execute(() -> a.apps(c.optJSONArray("list"))); break;
                 case "covers": a.network.execute(() -> Net.covers(a, c.optJSONArray("list"))); break;
                 case "update": a.network.execute(() -> Net.update(a)); break;
@@ -511,7 +606,7 @@ public final class MainActivity extends Activity {
                 case "pin": a.runOnUiThread(a::pick); break;
                 case "unpin": a.pictures.execute(() -> a.unpin(c.optString("path"))); break;
                 case "providers": a.pictures.execute(a::offer); break;
-                case "widget": a.runOnUiThread(() -> a.added(a.widgets.add(c.optString("of")))); break;
+                case "widget": a.runOnUiThread(() -> { a.asking = true; a.added(a.widgets.add(c.optString("of"))); }); break;
                 case "unwidget": a.runOnUiThread(() -> a.widgets.remove(c.optInt("id"))); break;
                 case "widgets": a.runOnUiThread(() -> a.widgets.place(c.optJSONArray("list"))); break;
                 case "open": a.runOnUiThread(() -> a.open(c.optInt("id"))); break;
@@ -531,7 +626,7 @@ public final class MainActivity extends Activity {
         byte[] data = Pictures.load(path, size);
         if (data == null) return;
         if (!second) { send(PICTURE, data); return; }
-        Beside there = Beside.current.get();
+        Glance there = Glance.current.get();
         if (there != null) there.send(PICTURE, data);
     }
 
@@ -549,6 +644,7 @@ public final class MainActivity extends Activity {
     // Things people put on the home screen
 
     private void pick() {
+        asking = true;
         try {
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK);
         } catch (android.content.ActivityNotFoundException e) { tell(TOLD, "This device has no file picker"); }
@@ -579,7 +675,9 @@ public final class MainActivity extends Activity {
         try { post(WIDGETS, widgets.offered()); } catch (JSONException e) { throw new IllegalArgumentException(e); }
     }
 
-    private void added(int id) { if (id != 0) post(WIDGET, put(new JSONObject(), "id", id)); }
+    private void added(int id) {
+        if (id != 0) post(WIDGET, put(new JSONObject(), "id", id));
+    }
 
     private void open(int id) {
         android.appwidget.AppWidgetProviderInfo info = widgets.info(id);
@@ -595,12 +693,15 @@ public final class MainActivity extends Activity {
     }
 
     private void grant() {
+        asking = true;
         if (Build.VERSION.SDK_INT >= 30) {
             startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
         } else requestPermissions(new String[] { Manifest.permission.READ_EXTERNAL_STORAGE }, 1);
     }
 
     private void ask(JSONObject c) {
+        // Android shows the keyboard on the main screen, so the buttons have to go there too.
+        if (lower) toFront();
         EditText field = new EditText(this);
         field.setInputType(InputType.TYPE_CLASS_TEXT);
         field.setSingleLine();
@@ -665,7 +766,8 @@ public final class MainActivity extends Activity {
         away = 0;
         screenOff = 0;
         try {
-            Display to = c.optBoolean("other") ? otherDisplay() : null;
+            // The other screen from the library's may be this window's own.
+            Display to = c.optBoolean("other") != lower ? otherDisplay() : null;
             boolean away = to != null;
             if (to == null) to = here();
             playing = away ? OTHER : HERE;

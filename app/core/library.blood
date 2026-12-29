@@ -14,6 +14,8 @@ pub struct Game {
 
 const ART: [str; 7] = ["covers", "boxart", "images", "media", "box2dfront", "miximages", "screenshots"]
 const DEPTH: u64 = 4
+/// Where ES-DE keeps the pictures it downloads, in folders named after the console.
+pub const SCRAPED: str = "/storage/emulated/0/ES-DE/downloaded_media"
 
 priv fn is_art(dir: str) -> bool {
     let low = std.text.lower(dir)
@@ -87,20 +89,25 @@ priv fn walk(dir: str, under: str, at: u64, p: bloody.catalogue.Platform, depth:
 
 priv fn below(under: str, name: str) -> str { if under.is_empty() { name.clone() } else { "$under/$name" } }
 
-priv fn stem(file: str) -> str {
+pub fn stem(file: str) -> str {
     if bloody.catalogue.seek_last(file, ".") is .Some(dot) && dot > 0 { std.text.lower(std.text.show(file[..dot])) } else { std.text.lower(file) }
+}
+
+pub fn is_picture(name: str) -> bool {
+    let low = std.text.lower(name)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp")
 }
 
 priv fn attach_art(dir: str, first: u64, mut games: Vec<Game>) needs { std.sys.Fs } {
     let found: std.Map<str, str> = std.Map.new()
-    for sub in ART {
-        for e in std.sys.Fs.list("$dir/$sub") catch { _ => [] } {
-            let low = std.text.lower(e.name)
-            if !(low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp")) { continue }
+    let own = if bloody.catalogue.seek_last(dir, "/") is .Some(at) { std.text.show(dir[at + 1..]) } else { "" }
+    for at in [dir.clone(), "$SCRAPED/$own"] { for sub in ART {
+        for e in std.sys.Fs.list("$at/$sub") catch { _ => [] } {
+            if !is_picture(e.name) { continue }
             let key = stem(e.name)
-            if !found.contains(key) { found.insert(key, "$dir/$sub/${e.name}") }
+            if !found.contains(key) { found.insert(key, "$at/$sub/${e.name}") }
         }
-    }
+    } }
     for i in first..games.len() {
         games[i].art = found.get(stem(games[i].file)) ?? ""
     }

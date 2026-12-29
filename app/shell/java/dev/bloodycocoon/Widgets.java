@@ -29,7 +29,7 @@ final class Widgets {
     private final Activity activity;
     private final AppWidgetManager manager;
     private final AppWidgetHost host;
-    final FrameLayout layer;
+    private FrameLayout layer;
     private int waiting = AppWidgetManager.INVALID_APPWIDGET_ID;
 
     Widgets(Activity activity) {
@@ -38,6 +38,9 @@ final class Widgets {
         host = new AppWidgetHost(activity.getApplicationContext(), 1);
         layer = new FrameLayout(activity);
     }
+
+    /** A new, empty layer for a window. The library says again what goes on it. */
+    FrameLayout layer(Activity in) { return layer = new FrameLayout(in); }
 
     void start() { host.startListening(); }
     void stop() { host.stopListening(); }
@@ -102,7 +105,7 @@ final class Widgets {
 
     /** Shows exactly these widgets: [id, x, y, width, height] in dp. */
     void place(JSONArray list) {
-        float dp = activity.getResources().getDisplayMetrics().density;
+        float dp = layer.getResources().getDisplayMetrics().density;
         List<View> keep = new ArrayList<>();
         for (int i = 0; i < list.length(); i++) {
             JSONArray at = list.optJSONArray(i);

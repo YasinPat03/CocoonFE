@@ -58,13 +58,23 @@ BloodyCocoon finds games in one folder per platform and launches them with this 
 
 - **A home screen you arrange yourself,** with games, consoles, folders, pictures, Android widgets, and widgets for the clock, playtime, recent, last played and random games. Each zoom level keeps its own layout.
 - **Four library layouts:** pages with a choice of rows, a scrolling grid, a carousel and Cover Flow.
-- **Both screens of a dual-screen handheld.** The free screen shows the selected game with touch buttons, or Now playing during a game. Each game can open on either screen.
+- **Both screens of a dual-screen handheld.** The library is on the bottom screen and the selected game on the top one, with its art, description, playtime and what each button does. A setting trades them. During a game the free screen shows Now playing, and each game can open on either screen.
 - **Light and dark looks** that follow the device, nine accent colours and themes from a file.
 - **Favourites, folders, multi-select, search, sorting and hidden games.**
-- **Playtime** with a weekly graph, details from `gamelist.xml` and cover downloads from libretro.
-- **Controller and touch input.** It can be the home app.
+- **Playtime** with a weekly graph, details from `gamelist.xml`, pictures already saved by a scraper such as ES-DE, and cover downloads from libretro.
+- **Controller and touch input,** with short menu sounds. It can be the home app.
 
-It does **not** have achievements, scraping from other sites, video, music, sound effects, friends lists, quick toggles or a theme store. It is built for the Retroid Pocket Duo. It opens and runs there, but games have only been launched in an emulator, with stand-ins for the game players.
+| Button | Does |
+|---|---|
+| D-pad or stick | Moves. Up from the top row reaches the tabs, and going past the side of a page turns it |
+| A / B | Play or open / back |
+| X / Y | Details / options for what is selected |
+| L1, R1 / L2, R2 | Changes tab / turns the page |
+| Start / Select | Menu / search |
+
+Settings can swap A with B and X with Y, and turn the sounds off.
+
+It does **not** have achievements, scraping from other sites, video, music, friends lists, quick toggles or a theme store. It is built for the Retroid Pocket Duo. It opens and runs there, but games have only been launched in an emulator, with stand-ins for the game players.
 
 To add a theme, put a file like this in `BloodyCocoon/themes` on the device. Every colour is optional:
 
@@ -72,7 +82,7 @@ To add a theme, put a file like this in `BloodyCocoon/themes` on the device. Eve
 { "name": "Sea", "base": "dark", "back": "#0B3A4A", "panel": "#0E4557", "text": "#F7ECEF", "dim": "#9FC0CB", "accent": "#33CCFF", "wallpaper": "sea.png" }
 ```
 
-The Android host code in `app/shell/android/host` and `app/shell/java/org/bloodlang` comes from Blood, under its [MIT licence](app/shell/android/LICENSE-blood). The text font is [Poppins](app/shell/assets/Poppins-OFL.txt), under the SIL Open Font License. The icons were drawn for this app by [`make.py`](app/shell/icons/make.py).
+The Android host code in `app/shell/android/host` and `app/shell/java/org/bloodlang` comes from Blood, under its [MIT licence](app/shell/android/LICENSE-blood). The text font is [Poppins](app/shell/assets/Poppins-OFL.txt), under the SIL Open Font License. The icons and sounds were made for this app by [`icons/make.py`](app/shell/icons/make.py) and [`sounds/make.py`](app/shell/sounds/make.py). The look is inspired by Cocoon and [iiSU](https://github.com/iisu-network/iiSU). BloodyCocoon has no connection to either, and uses none of their artwork or sounds.
 
 ## About
 

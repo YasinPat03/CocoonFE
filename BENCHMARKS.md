@@ -10,7 +10,7 @@ Both ran in an Android 14 emulator (x86_64, 4 cores, 4 GB, 1920x1080) with the s
 
 | | Cocoon 3.13 | BloodyCocoon | Difference |
 |---|---:|---:|---:|
-| APK size | 218.5 MB | 2.7 MB | 80x smaller |
+| APK size | 218.5 MB | 3.0 MB | 72x smaller |
 | Cold start until the games are visible (median of 6) | 7.87 s | 1.64 s | 4.8x faster |
 | Cold start until Android's first frame (median of 9) | 963 ms | 720 ms | 1.3x faster, noisy |
 | Memory on the home screen (PSS, median of 3) | 159.7 MB | 78.3 MB | 2.0x less |
@@ -31,7 +31,7 @@ With 3,000 more games, before the restyle, ours took 543 ms to its first frame a
 
 ## BloodyCocoon on a Retroid Pocket Duo
 
-Measured on the device itself, with both screens on at 60 Hz, before it had access to any games. Expect higher figures with a full library. Cocoon wasn't measured, so this isn't a comparison.
+Measured on the device itself, with both screens on at 60 Hz. The first four rows are from before it had access to any games, so expect higher figures with a full library. Cocoon wasn't measured, so this isn't a comparison.
 
 | | BloodyCocoon |
 |---|---:|
@@ -40,9 +40,18 @@ Measured on the device itself, with both screens on at 60 Hz, before it had acce
 | CPU while the background moves (8 seconds) | 3% of a core |
 | CPU and frames drawn once left alone (20 seconds) | 0% and 0 |
 
-Whole-program optimisation (`--lto full`) and building for size (`--opt s`) gave the same startup time and CPU within the noise, so the standard build stays. Scrolling, 120 Hz and battery use haven't been measured yet.
+After the library moved to the bottom screen, with a small library:
 
-In the emulator with two screens and the test library, it used 80 MB, drew nothing at rest, and used under 10 ms of CPU a minute on the Now playing screen.
+| | BloodyCocoon |
+|---|---:|
+| Cold start until Android's first frame (3 runs) | 219, 240 and 252 ms |
+| Memory, both screens (PSS, one reading) | 83 MB |
+| Library screen while moving around (12 presses, one run) | 213 frames, none dropped |
+| CPU and frames drawn once left alone (8 seconds) | 0% and 0 |
+
+Whole-program optimisation (`--lto full`) and building for size (`--opt s`) gave the same startup time and CPU within the noise, so the standard build stays. 120 Hz and battery use haven't been measured yet.
+
+In the emulator with two screens and the test library, the earlier layout used 80 MB, drew nothing at rest, and used under 10 ms of CPU a minute on the Now playing screen.
 
 ## Catalogue tools: Python, Ruby and Java against Blood
 

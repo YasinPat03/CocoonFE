@@ -44,6 +44,22 @@ pub fn kind_of(word: str) -> Option<Kind> {
 pub const COLUMNS: u64 = 6
 
 /// Before anything is changed: the widgets, then a folder for each console with games.
+/// The first home screen beside a second one, which already has the time: `cols` by 3, with consoles right away.
+pub fn starting_low(consoles: Vec<str>, cols: u64) -> Vec<Item> {
+    let out: Vec<Item> = [Item { kind: .Recent, at: Spot { page: 0, x: 0, y: 0, w: 2, h: 1 } }]
+    let each = cols * 3
+    for i in 0..consoles.len() {
+        let n = i + 2
+        out.push(Item { kind: .Console(consoles[i].clone()), at: Spot { page: n / each, x: n % cols, y: n % each / cols, w: 1, h: 1 } })
+    }
+    let n = consoles.len() + 2
+    // After the consoles, on a row that has room for two more.
+    let row_ = (n + cols - 1) / cols
+    if row_ % 3 == 2 { row_ += 1 }
+    out.push(Item { kind: .Week, at: Spot { page: row_ / 3, x: 0, y: row_ % 3, w: 2, h: 2 } })
+    out
+}
+
 pub fn starting(consoles: Vec<str>) -> Vec<Item> {
     let out: Vec<Item> = [
         Item { kind: .Clock, at: Spot { page: 0, x: 0, y: 0, w: 2, h: 1 } },

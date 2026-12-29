@@ -7,7 +7,7 @@ app that behaves like Cocoon, since Cocoon's app source isn't public.
 tick a step's own box once all its substeps are ticked. If something is dropped,
 strike it through and say why.
 
-Last updated: 28 December 2026, 21:14
+Last updated: 28 December 2026, 23:57
 
 ## Target device: Retroid Pocket Duo, and nothing else
 
@@ -100,6 +100,11 @@ Read from the device itself, except where noted:
 - [ ] **11. Built for the Retroid Pocket Duo** (only 120 Hz is left, and it needs the Duo)
   - [x] Use both screens: games on one, details and controls on the other
   - [x] Lay out the top screen for 1920x1080 and the bottom for 1280x960, at readable sizes
+  - [x] Library on the bottom screen by default and the selected game on the top one, with a setting to trade places
+  - [x] A look close to both Cocoon and iiSU on the two screens, drawn from scratch
+  - [x] Simpler controls: tabs you can reach with the D-pad, pages that turn at the edge, button labels on screen, and an A/B swap
+  - [x] Our own menu sounds, with a way to turn them off
+  - [x] Pick a games folder on a memory card (tested with a virtual card)
   - [x] Now Playing on the free screen while a game runs
   - [x] Launch each game on the right screen, including dual-screen DS and 3DS emulators (tested with stand-ins; real ones in step 15)
   - [x] Buttons, sticks and touch on both screens (tested with a virtual pad; the real buttons in step 15)

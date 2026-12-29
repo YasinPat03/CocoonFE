@@ -17,7 +17,7 @@ javac -nowarn --release 17 -cp "$jar" -d out/classes $(find java -name '*.java')
 exe d8 --release --min-api 28 --lib "$jar" --output out/dex $(find out/classes -name '*.class')
 
 exe aapt2 compile --dir res -o out/res.zip
-exe aapt2 link -o out/raw.apk -I "$jar" --manifest AndroidManifest.xml -A assets -0 so -0 ttf out/res.zip
+exe aapt2 link -o out/raw.apk -I "$jar" --manifest AndroidManifest.xml -A assets -0 so -0 ttf -0 wav out/res.zip
 
 wait "$library"
 strip="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip* | head -1)"

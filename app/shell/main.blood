@@ -51,6 +51,8 @@ struct Live {
     moving: bool = false
     /// Where the Activity last put other apps' widgets.
     placed: str = ""
+    /// Where the Activity was last told the library is.
+    place: str = ""
     /// What the second screen was last sent, or the path of the description it has.
     shown: std.bytes.Bytes = std.bytes.Bytes.new()
     described: str = ""
@@ -138,13 +140,14 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
                 l.app.m.scanned = true
                 l.asked.clear()
                 l.app.m.refresh()
+                l.app.m.resumed()
             }
             .Browse(path) => {
                 let dirs: Vec<str> = []
                 for e in std.sys.Fs.list(path) catch { _ => [] } {
                     if e.kind is .Dir && !e.name.starts_with(".") { dirs.push(e.name.clone()) }
                 }
-                dirs.sort()
+                dirs.sort_by { a, b => std.text.lower(a).cmp(std.text.lower(b)) }
                 l.app.m.browsed(path, dirs)
             }
             .Details(game) => {
@@ -200,6 +203,19 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
             l.shown = move out
         }
     }
+    if m.ready && m.scanned {
+        let at = m.place_of()
+        let busy = m.busy()
+        let line = "$busy $at"
+        if line != l.place {
+            l.place = line
+            send(.Map([pair("do", .Text("place")), pair("at", .Text(at)), pair("busy", .Bool(busy))]))
+        }
+    }
+    if !l.app.m.cue.is_empty() {
+        send(.Map([pair("do", .Text("sound")), pair("name", .Text(l.app.m.cue.clone()))]))
+        l.app.m.cue = ""
+    }
     for c in l.app.m.out { send(c) }
     l.app.m.out.clear()
 }
@@ -230,6 +246,10 @@ priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
         if !x.art.is_empty() {
             if !x.playing { need.push(("blur:${x.art}", 14)) }
             need.push((x.art.clone(), 512))
+        }
+        if !x.playing && l.app.second && x.path == l.described {
+            need.push((l.app.about.fanart.clone(), 960))
+            need.push((l.app.about.logo.clone(), 512))
         }
         for r in x.recent { need.push((r.art.clone(), PICTURE_PX)) }
         l.ask(need)
@@ -302,12 +322,20 @@ priv fn button(code: u8) -> Option<bloody.model.Button> {
     }
 }
 
+/// The button in the same place on a pad with the letters the other way round.
+priv fn swapped(b: bloody.model.Button) -> bloody.model.Button {
+    match b { .Accept => .Back, .Back => .Accept, .Mark => .Info, .Info => .Mark, _ => b }
+}
+
 priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
 
 /// Handles what MainActivity posted.
 priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.WindowHost, Java, std.sys.Fs } {
     if code == BUTTON {
-        if data.len() == 1 && button(data[0]) is .Some(b) { l.app.m.press(b) }
+        if data.len() == 1 && button(data[0]) is .Some(b) {
+            let b = if !l.app.m.saved.flip { b } else { swapped(b) }
+            l.app.m.press(b)
+        }
         return
     }
     if code == DRIFT { l.app.drift += 1; return }
@@ -323,12 +351,15 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         l.app.m.online = bloody.catalogue.text(n, "online") == "True"
         l.app.m.night = bloody.catalogue.text(n, "night") == "True"
         l.app.m.other = bloody.catalogue.text(n, "other")
+        l.app.m.drives = bloody.catalogue.text(n, "drives")
         let was = l.app.m.granted
         l.app.m.granted = bloody.catalogue.text(n, "granted") == "True"
-        if code == START { l.start(bloody.catalogue.text(n, "home")) }
+        if code == START { l.start(bloody.catalogue.text(n, "home")); l.app.m.resume = bloody.catalogue.text(n, "place") }
         if code == BACK_AGAIN { l.ask_apps() }
         // Android may have closed this app during the game, in which case this is a fresh start.
-        if code != STATUS && l.app.m.saved.running is .Some(_) {
+        let playing = bloody.catalogue.text(n, "playing") == "True"
+        if playing { l.app.m.away = bloody.catalogue.text(n, "covers") != "True" }
+        if code != STATUS && !playing && l.app.m.saved.running is .Some(_) {
             l.app.m.away = false
             l.app.m.saved.finish(l.app.m.now, number(n, "away"), l.app.m.tz)
             l.app.m.dirty = true
