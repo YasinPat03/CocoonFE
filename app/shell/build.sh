@@ -10,15 +10,19 @@ export BUILD_TOOLS="$tools"
 exe() { if [ -x "$tools/$1" ]; then "$tools/$@"; elif [ -f "$tools/$1.exe" ]; then local n="$1"; shift; "$tools/$n.exe" "$@"; else local n="$1"; shift; "$tools/$n.bat" "$@"; fi; }
 rm -rf out/classes out/dex; mkdir -p out/classes out/dex out/lib/arm64-v8a
 
-(cd ../.. && blood build bloody.shell.main --emit cdylib --target android-arm64 -o app/shell/out/lib/arm64-v8a/libbloody.so)
-strip="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip* | head -1)"
-"$strip" --strip-unneeded out/lib/arm64-v8a/libbloody.so
+# The library takes longest, so the rest is made meanwhile.
+(cd ../.. && blood build bloody.shell.main --emit cdylib --target android-arm64 -o app/shell/out/lib/arm64-v8a/libbloody.so) & library=$!
 
 javac -nowarn --release 17 -cp "$jar" -d out/classes $(find java -name '*.java') 2>&1 | grep -v '^Note:' || true
 exe d8 --release --min-api 28 --lib "$jar" --output out/dex $(find out/classes -name '*.class')
 
 exe aapt2 compile --dir res -o out/res.zip
 exe aapt2 link -o out/raw.apk -I "$jar" --manifest AndroidManifest.xml -A assets -0 so -0 ttf out/res.zip
+
+wait "$library"
+strip="$(ls "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*/bin/llvm-strip* | head -1)"
+"$strip" --strip-unneeded out/lib/arm64-v8a/libbloody.so
+
 (cd out && cp dex/classes.dex . && jar -uf0M raw.apk classes.dex lib/arm64-v8a/libbloody.so)
 exe zipalign -f -P 16 4 out/raw.apk out/aligned.apk
 

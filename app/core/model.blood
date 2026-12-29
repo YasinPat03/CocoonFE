@@ -25,6 +25,9 @@ pub enum Act {
     Done
     DropFolder(u64)
     Players(u64)
+    Screens(u64)
+    /// Where a game, a platform or, for "", everything else opens.
+    ShowOn { of: str, screen: str }
     Choose { of: str, player: str }
     Settings
     Themes
@@ -71,7 +74,7 @@ pub enum Want { Scan, Browse(str), Details(u64), Tagged { game: u64, player: u64
 
 pub struct Details { pub about: str = "", pub maker: str = "", pub genre: str = "", pub released: str = "", pub players: str = "" }
 
-@derive(Eq) pub enum Msg { Tab(u64), Pick(u64), Row(u64), Page(i64), Item(u64), Cell { x: u64, y: u64 }, InfoTab(u64), Settings(u64), Press(Button), Close }
+@derive(Eq) pub enum Msg { Tab(u64), Pick(u64), Row(u64), Page(i64), Item(u64), Cell { x: u64, y: u64 }, InfoTab(u64), Settings(u64), Press(Button), Close, Say(str) }
 
 pub struct Info { pub game: u64, pub tab: u64 = 0, pub at: u64 = 0, pub details: Details = Details {} }
 
@@ -118,6 +121,10 @@ pub struct Model {
     pub lucky: u64 = 0
     /// The first row on screen when the grid scrolls.
     pub top: u64 = 0
+    /// How the screen the library isn't on compares with the library's: "large", "small", or "" when there is only one.
+    pub other: str = ""
+    /// The running game is on that other screen.
+    pub away: bool = false
 }
 
 priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
@@ -472,9 +479,89 @@ pub fn Model.has_app(m: Model, game: u64, player: u64) -> bool {
 /// Starts a game and its session.
 pub fn Model.start(mut m: Model, game: u64, player: u64, tags: bloody.launch.Tags) {
     let g = m.games[game]
-    m.out.push(bloody.launch.command(m.platforms[g.platform].players[player], g.path, tags))
+    m.out.push(bloody.launch.command(m.platforms[g.platform].players[player], g.path, tags, m.opens_away(game)))
+    m.away = m.opens_away(game)
     m.saved.running = .Some(bloody.store.Running { key: g.key.clone(), since: m.now })
     m.dirty = true
+}
+
+/// Consoles with two screens. Their players draw the second one on the small screen themselves.
+priv fn two_screens(id: str) -> bool { match id { "nds" | "ndsi" | "n3ds" | "wiiu" => true, _ => false } }
+
+/// The screen a game opens on, "large" or "small": its own choice, its platform's, or the usual one.
+pub fn Model.screen_for(m: Model, game: u64) -> str {
+    let g = m.games[game]
+    let id = m.platforms[g.platform].id.clone()
+    for of in [g.key.clone(), id.clone()] { if m.saved.screen(of) is .Some(s) { return s } }
+    if !two_screens(id) && m.saved.screen("") is .Some(s) { return s }
+    "large"
+}
+
+pub fn Model.opens_away(m: Model, game: u64) -> bool { !m.other.is_empty() && m.screen_for(game) == m.other }
+
+pub fn screen_name(screen: str) -> str { if screen == "small" { "Small screen" } else { "Large screen" } }
+
+/// What the other screen shows. While a game runs there, the library's own screen shows this instead.
+pub fn Model.side(m: Model) -> bloody.beside.Side {
+    let s = bloody.beside.Side { root: m.saved.root.clone(), theme: m.look(), now: m.now / 60 * 60, tz: m.tz, battery: m.battery, charging: m.charging
+        online: m.online, games: m.games.len() }
+    let game = m.current()
+    if m.info is .Some(i) { game = .Some(i.game); s.open = true }
+    if m.saved.running is .Some(r) {
+        s.playing = true
+        s.since = r.since
+        game = m.find_game(r.key)
+    }
+    if game is .Some(i) {
+        let g = m.games[i]
+        let p = m.platforms[g.platform]
+        s.key = g.key.clone()
+        s.title = g.title.clone()
+        s.art = g.art.clone()
+        s.path = g.path.clone()
+        s.console = p.id.clone()
+        s.platform = p.name.clone()
+        s.favourite = m.saved.favourites.contains(g.key)
+        s.screen = m.screen_for(i)
+        let secs = m.saved.secs(g.key)
+        let last = m.saved.last(g.key)
+        s.facts.push(("Played", if secs > 0 { bloody.store.span(secs) } else { "Not yet" }))
+        if last > 0 { s.facts.push(("Last played", bloody.store.ago(m.now, last))) }
+        if m.player_for(i) is .Some(q) { s.facts.push(("Player", p.players[q].name.clone())) }
+        return s
+    }
+    if s.playing { return s }
+    let played: Vec<(u64, str)> = [(t.last, t.key.clone()) for t in m.saved.stats]
+    played.sort_by { a, b => b.0.cmp(a.0) }
+    for x in played {
+        if s.recent.len() == 4 { break }
+        if m.saved.hidden.contains(x.1) { continue }
+        let .Some(i) = m.find_game(x.1) else { continue }
+        let g = m.games[i]
+        s.recent.push(bloody.beside.Small { key: g.key.clone(), title: g.title.clone(), art: g.art.clone(), console: m.platforms[g.platform].id.clone() })
+    }
+    s
+}
+
+/// Tells the library that a button was touched on the second screen.
+pub fn Model.say(mut m: Model, what: str, key: str) {
+    m.out.push(.Map([pair("do", .Text("say")), pair("what", .Text(what.clone())), pair("key", .Text(key.clone()))]))
+}
+
+/// A button on the second screen, and the game it was showing.
+pub fn Model.said(mut m: Model, what: str, key: str) {
+    let .Some(g) = m.find_game(key) else { return }
+    if !m.granted || m.saved.running is .Some(_) { return }
+    match what {
+        "play" => m.act(.Play(g))
+        "favourite" => m.act(.Favourite(g))
+        "info" => { m.menus.clear(); if m.info is .Some(i) && i.game == g { m.info = .None } else { m.act(.Open(g)) } }
+        "screen" => {
+            let to = if m.screen_for(g) == "small" { "large" } else { "small" }
+            m.act(.ShowOn { of: m.games[g].key.clone(), screen: to })
+        }
+        _ => {}
+    }
 }
 
 priv fn Model.play(mut m: Model, game: u64) {
@@ -516,6 +603,7 @@ priv fn Model.game_menu(mut m: Model, game: u64) {
         row("Player", who, .Players(game)),
         row("Hide", "", .Hide(game)),
     ]
+    if !m.other.is_empty() { let _ = try rows.insert(5, row("Opens on", screen_name(m.screen_for(game)), .Screens(game))) }
     if !m.on_home() { rows.push(row("Put on the home screen", "", .Add(.Game(g.key.clone())))) }
     m.show_menu(title, move rows)
 }
@@ -687,6 +775,10 @@ priv fn Model.settings_page(m: Model, page: u64) -> Menu {
         rows.push(set("Smaller tiles", "Fits more on the screen", "", .Zoom(1)))
         rows.push(set("Rows on a page", "For the home screen and pages of games", if m.saved.rows == 0 { "Automatic" } else { "${m.saved.rows}" }, .Rows))
         rows.push(set("Library layout", "How games are laid out", match m.saved.layout { .Pages => "Pages", .Scroll => "Scrolling", .Row => "Carousel", .Flow => "Cover Flow" }, .Layout))
+        if !m.other.is_empty() {
+            let now = m.saved.screen("") ?? "large"
+            rows.push(set("Games open on", "Unless you pick for a game or its console", screen_name(now), .ShowOn { of: "", screen: if now == "small" { "large" } else { "small" } }))
+        }
         rows.push(set("Sort by", "The order of games", m.sort_name(), .Sort))
     } else if page == 2 {
         rows.push(set("ROM folder", if m.saved.root.is_empty() { "Not chosen yet" } else { m.saved.root }, "", .Browse(m.saved.root.clone())))
@@ -837,6 +929,20 @@ pub fn Model.act(mut m: Model, act: Act) {
             m.show_menu("Use it for every game here?", [
                 row("Only this game", "", .Done), row("The whole platform", id, .Choose { of: std.text.show(id), player: player.clone() }),
             ])
+        }
+        .Screens(g) => {
+            let key = m.games[g].key.clone()
+            let p = m.platforms[m.games[g].platform]
+            let rows: Vec<Row> = []
+            for of in [(key, "Only this game"), (p.id.clone(), "Every ${p.name} game")] {
+                for s in ["large", "small"] { rows.push(row(screen_name(s), of.1, .ShowOn { of: of.0.clone(), screen: s.clone() })) }
+            }
+            m.show_menu("Opens on", move rows)
+        }
+        .ShowOn { of, screen } => {
+            m.saved.show_on(of, screen)
+            m.dirty = true
+            if !of.is_empty() { m.menus.clear(); m.toast = "Opens on the ${if screen == "small" { "small" } else { "large" }} screen" }
         }
         .Settings => m.menus.push(m.settings_page(0))
         .Themes => m.wants.push(.Themes)
@@ -1125,6 +1231,7 @@ pub fn Model.on(mut m: Model, msg: Msg) {
         .Press(b) => m.press(b)
         .Page(by) => m.page(by)
         .Close => m.press(.Back)
+        .Say(what) => m.say(what, "")
         .Tab(i) => m.go(i)
         // The first tap selects a game and the second plays it.
         .Pick(i) => if i < m.items.len() && m.edit is .None {

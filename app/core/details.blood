@@ -1,10 +1,10 @@
 /// Reads a game's description from the gamelist.xml that ES-DE, Batocera and most scrapers write.
 namespace bloody.details
 
-pub fn load(root: str, g: bloody.library.Game) -> bloody.model.Details needs { std.sys.Fs } {
+pub fn load(root: str, path: str) -> bloody.model.Details needs { std.sys.Fs } {
     let none = bloody.model.Details {}
-    if g.path.len() <= root.len() + 1 { return none }
-    let rest = std.text.show(g.path[root.len() + 1..])
+    if path.len() <= root.len() + 1 { return none }
+    let rest = std.text.show(path[root.len() + 1..])
     let .Some(at) = bloody.catalogue.seek(rest, "/") else { return none }
     let dir = std.text.show(rest[..at])
     let inside = std.text.show(rest[at + 1..])

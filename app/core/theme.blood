@@ -24,7 +24,7 @@ priv fn light() -> Theme {
         accent: 0x7CDB8A, accent2: 0x08CFB6, dark: false }
 }
 
-priv fn dark() -> Theme {
+pub fn dark() -> Theme {
     Theme { name: "Dark", back: 0x3C3C40, back2: 0x19191C, panel: 0x2A2A2E, inset: 0x414148, text: 0xF6F6F8, dim: 0xABACB6
         accent: 0x7CDB8A, accent2: 0x08CFB6, dark: true }
 }

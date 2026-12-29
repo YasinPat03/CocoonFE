@@ -200,6 +200,9 @@ test "every button is safe on an empty library and in every menu" {
             seed = seed * 48271 % 2147483647
             m.press(all[seed % 12])
             if seed % 41 == 0 { m.saved.layout = [bloody.store.Layout.Pages, .Scroll, .Row, .Flow][seed / 41 % 4] }
+            m.other = ["", "small", "large"][seed / 41 % 3].clone()
+            let beside = m.side()
+            if seed % 97 == 0 { m.said(["play", "info", "favourite", "screen"][seed / 97 % 4], beside.key.clone()) }
             let _ = m.app_widgets()
             let _ = m.home_pictures()
             m.width = if seed % 3 == 0 { 320.0 } else { 960.0 }
@@ -211,4 +214,71 @@ test "every button is safe on an empty library and in every menu" {
             if n > 0 && m.saved.hidden.len() == n { m.act(.Unhide) }
         }
     }
+}
+
+test "a game opens on the screen picked for it, its console, or everything" {
+    let m = library(3)
+    m.act(.ShowOn { of: "", screen: "small" })
+    assert !m.opens_away(0)
+    m.other = "small"
+    assert m.opens_away(0) && m.menus.is_empty()
+    m.act(.ShowOn { of: "gba", screen: "large" })
+    assert m.screen_for(0) == "large"
+    m.act(.ShowOn { of: "gba/0.gba", screen: "small" })
+    assert m.opens_away(0) && !m.opens_away(1)
+    // The library may itself be on the small screen.
+    m.other = "large"
+    assert !m.opens_away(0) && m.opens_away(1)
+    m.other = "small"
+    m.out.clear()
+    m.act(.Play(0))
+    assert m.away && m.side().playing && bloody.catalogue.text(m.out[0], "other") == "True"
+}
+
+test "consoles with two screens start on the large one unless told otherwise" {
+    let m = library(1)
+    m.platforms[0] = bloody.catalogue.Platform { id: "nds", name: "DS", color: 0, libretro: "", ignore: [], folders: [], players: [one("one")] }
+    m.other = "small"
+    m.act(.ShowOn { of: "", screen: "small" })
+    assert m.screen_for(0) == "large"
+    m.act(.ShowOn { of: "nds", screen: "small" })
+    assert m.screen_for(0) == "small"
+}
+
+test "the second screen follows the selection and its buttons act on the game it shows" {
+    let m = library(4)
+    m.other = "small"
+    assert m.side().key == "gba/0.gba" && !m.side().open
+    let shown = m.side().key
+    m.press(.Right)
+    // A touch that arrives after the selection moved still means the game that was on screen.
+    m.said("favourite", shown)
+    assert m.saved.favourites == ["gba/0.gba"] && m.side().key == "gba/1.gba"
+    m.said("info", "gba/2.gba")
+    assert m.side().open && m.side().key == "gba/2.gba"
+    m.said("info", "gba/2.gba")
+    assert m.info is .None
+    m.said("screen", "gba/2.gba")
+    assert m.opens_away(2) && !m.opens_away(1)
+    m.said("play", "gone")
+    assert m.saved.running is .None
+    m.said("play", "gba/1.gba")
+    assert m.saved.running is .Some(_) && !m.away
+    // Nothing starts a second game over the first.
+    let sent = m.out.len()
+    m.said("play", "gba/2.gba")
+    assert m.out.len() == sent
+}
+
+test "with no game selected the second screen has the latest ones" {
+    let m = library(6)
+    for i in 0..5u64 {
+        m.saved.running = .Some(bloody.store.Running { key: "gba/$i.gba", since: 1000 * (i + 1) })
+        m.saved.finish(1000 * (i + 1) + 60, 0, 0)
+    }
+    m.saved.hidden = ["gba/4.gba"]
+    m.refresh()
+    m.go(0)
+    let s = m.side()
+    assert s.key.is_empty() && [r.key.clone() for r in s.recent] == ["gba/3.gba", "gba/2.gba", "gba/1.gba", "gba/0.gba"]
 }

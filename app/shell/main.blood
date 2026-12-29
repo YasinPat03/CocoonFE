@@ -32,6 +32,8 @@ const DRIFT: i32 = 14
 const PICKED: i32 = 15
 const WIDGETS: i32 = 16
 const WIDGET: i32 = 17
+const SIDE: i32 = 18
+const SAID: i32 = 19
 
 /// Pictures kept on the GPU. The host holds 16 MiB in all.
 const PICTURES: u64 = 44
@@ -49,6 +51,9 @@ struct Live {
     moving: bool = false
     /// Where the Activity last put other apps' widgets.
     placed: str = ""
+    /// What the second screen was last sent, or the path of the description it has.
+    shown: std.bytes.Bytes = std.bytes.Bytes.new()
+    described: str = ""
 }
 
 @export("blood_android_open")
@@ -101,6 +106,7 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, sti
         live.settle()
         if kind == ui.engine.EV_TICK {
             live.frame += 1
+            live.describe()
             live.pictures(handle)
             live.surface.frame(live.app, handle)
         }
@@ -142,7 +148,7 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
                 l.app.m.browsed(path, dirs)
             }
             .Details(game) => {
-                let d = bloody.details.load(l.app.m.saved.root, l.app.m.games[game])
+                let d = bloody.details.load(l.app.m.saved.root, l.app.m.games[game].path)
                 if l.app.m.info is .Some(i) {
                     let next = bloody.model.Info { game: i.game, tab: i.tab, at: i.at, details: move d }
                     l.app.m.info = .Some(next)
@@ -169,6 +175,7 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
     }
     let m = l.app.m
     let moving = m.ready && !m.saved.still && m.info is .None && m.look().wallpaper.is_empty()
+    let moving = moving && !m.away
     if moving != l.moving {
         l.moving = moving
         send(.Map([pair("do", .Text("motion")), pair("on", .Bool(moving))]))
@@ -185,6 +192,14 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
         l.placed = placed
         send(.Map([pair("do", .Text("widgets")), pair("list", .List(spots))]))
     }
+    if !m.other.is_empty() && m.ready {
+        let out = std.bytes.Bytes.new()
+        cocoon.node.push_json(mut out, m.side().node())
+        if out.view_of() != l.shown.view_of() {
+            Java.call(out.view_of())
+            l.shown = move out
+        }
+    }
     for c in l.app.m.out { send(c) }
     l.app.m.out.clear()
 }
@@ -199,10 +214,27 @@ priv fn Live.themes(mut l: Live) needs { std.sys.Fs } {
     }
 }
 
+/// Reads the description of the game on the second screen.
+priv fn Live.describe(mut l: Live) needs { std.sys.Fs } {
+    if !l.app.second || l.app.side.path == l.described { return }
+    l.described = l.app.side.path.clone()
+    l.app.about = bloody.details.load(l.app.side.root, l.described)
+}
+
 /// Asks for the pictures on screen that aren't loaded.
 priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
     let _ = handle
     let need: Vec<(str, u64)> = []
+    if l.app.second || l.app.m.away {
+        let x = if l.app.second { l.app.side.clone() } else { l.app.m.side() }
+        if !x.art.is_empty() {
+            if !x.playing { need.push(("blur:${x.art}", 14)) }
+            need.push((x.art.clone(), 512))
+        }
+        for r in x.recent { need.push((r.art.clone(), PICTURE_PX)) }
+        l.ask(need)
+        return
+    }
     let t = l.app.m.look()
     if !t.wallpaper.is_empty() { need.push((t.wallpaper.clone(), 960)) }
     if l.app.m.on_home() { for path in l.app.m.home_pictures() { need.push((path.clone(), if path.contains("/files/pins/") { 512 } else { PICTURE_PX })) } } else {
@@ -214,13 +246,17 @@ priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
         if !art.is_empty() { need.push(("blur:$art", 14)) }
         need.push((art, PICTURE_PX))
     }
+    l.ask(need)
+}
+
+priv fn Live.ask(mut l: Live, need: Vec<(str, u64)>) needs { Java } {
     for n in need {
         if n.0.is_empty() { continue }
         if l.app.find_art(n.0) is .Some(at) {
             l.app.art[at].used = l.frame
         } else if !l.asked.contains(n.0) {
             l.asked.push(n.0.clone())
-            send(.Map([pair("do", .Text("picture")), pair("path", .Text(n.0.clone())), pair("size", .Int("${n.1}"))]))
+            send(.Map([pair("do", .Text("picture")), pair("path", .Text(n.0.clone())), pair("size", .Int("${n.1}")), pair("second", .Bool(l.app.second))]))
         }
     }
 }
@@ -277,6 +313,8 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
     if code == DRIFT { l.app.drift += 1; return }
     if code == PICTURE { l.picture(handle, data); return }
     let n: cocoon.node.Node = cocoon.node.from_json(data) catch { _ => .Null }
+    if code == SIDE { l.app.second = true; l.app.side = bloody.beside.read(n); return }
+    if code == SAID { l.app.m.said(bloody.catalogue.text(n, "what"), bloody.catalogue.text(n, "key")); return }
     if code == START || code == STATUS || code == BACK_AGAIN {
         l.app.m.now = number(n, "now")
         l.app.m.tz = std.num.parse_i64(bloody.catalogue.text(n, "tz")) ?? 0
@@ -284,11 +322,14 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         l.app.m.charging = bloody.catalogue.text(n, "charging") == "True"
         l.app.m.online = bloody.catalogue.text(n, "online") == "True"
         l.app.m.night = bloody.catalogue.text(n, "night") == "True"
+        l.app.m.other = bloody.catalogue.text(n, "other")
         let was = l.app.m.granted
         l.app.m.granted = bloody.catalogue.text(n, "granted") == "True"
         if code == START { l.start(bloody.catalogue.text(n, "home")) }
         if code == BACK_AGAIN { l.ask_apps() }
-        if code == BACK_AGAIN && l.app.m.saved.running is .Some(_) {
+        // Android may have closed this app during the game, in which case this is a fresh start.
+        if code != STATUS && l.app.m.saved.running is .Some(_) {
+            l.app.m.away = false
             l.app.m.saved.finish(l.app.m.now, number(n, "away"), l.app.m.tz)
             l.app.m.dirty = true
             l.app.m.refresh()
@@ -299,6 +340,7 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
     if code == TYPED { l.app.m.typed(bloody.catalogue.text(n, "tag"), bloody.catalogue.text(n, "value")) }
     if code == TOLD { l.app.m.toast = bloody.catalogue.text(n, "text") }
     if code == FAILED {
+        l.app.m.away = false
         l.app.m.saved.running = .None
         l.app.m.dirty = true
         l.app.m.toast = bloody.catalogue.text(n, "text")

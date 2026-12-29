@@ -32,6 +32,8 @@ pub struct Saved {
     pub days: Vec<Day> = []
     /// The player picked for a game's key or a platform's ID.
     pub choices: Vec<Choice> = []
+    /// The screen picked for a game's key, a platform's ID, or "" for the rest: "large" or "small".
+    pub screens: Vec<Choice> = []
     pub running: Option<Running> = .None
 }
 
@@ -94,6 +96,16 @@ pub fn Saved.choice(s: Saved, of: str) -> Option<str> {
     .None
 }
 
+pub fn Saved.screen(s: Saved, of: str) -> Option<str> {
+    for c in s.screens { if c.of == of { return .Some(c.player.clone()) } }
+    .None
+}
+
+pub fn Saved.show_on(mut s: Saved, of: str, screen: str) {
+    s.screens.retain { c => c.of != of }
+    s.screens.push(Choice { of: of.clone(), player: screen.clone() })
+}
+
 pub fn Saved.choose(mut s: Saved, of: str, player: str) {
     s.choices.retain { c => c.of != of }
     s.choices.push(Choice { of: of.clone(), player: player.clone() })
@@ -138,6 +150,7 @@ pub fn Saved.write(s: Saved) -> Vec<u8> {
         pair("days", .List([.Map([pair("day", count(d.day)), pair("key", .Text(d.key.clone())), pair("secs", count(d.secs))])
             for d in s.days])),
         pair("choices", .List([.Map([pair("of", .Text(c.of.clone())), pair("player", .Text(c.player.clone()))]) for c in s.choices])),
+        pair("screens", .List([.Map([pair("of", .Text(c.of.clone())), pair("screen", .Text(c.player.clone()))]) for c in s.screens])),
     ]
     if s.running is .Some(r) {
         out.push(pair("running", .Map([pair("key", .Text(r.key.clone())), pair("since", count(r.since))])))
@@ -187,10 +200,23 @@ pub fn read(bytes: [u8]) -> Option<Saved> {
     for c in n.items_at("choices") {
         s.choices.push(Choice { of: bloody.catalogue.text(c, "of"), player: bloody.catalogue.text(c, "player") })
     }
+    for c in n.items_at("screens") {
+        let screen = bloody.catalogue.text(c, "screen")
+        if screen == "large" || screen == "small" { s.show_on(bloody.catalogue.text(c, "of"), screen) }
+    }
     if n.find("running") is .Some(r) {
         s.running = .Some(Running { key: bloody.catalogue.text(r, "key"), since: number(r, "since") })
     }
     .Some(s)
+}
+
+pub fn ago(now: u64, then: u64) -> str {
+    if then == 0 { return "Never" }
+    let s = if now > then { now - then } else { 0 }
+    if s < 3600 { return "Just now" }
+    if s < 86400 { return "${s / 3600} h ago" }
+    let d = s / 86400
+    if d == 1 { "Yesterday" } else { "$d days ago" }
 }
 
 /// 45s, 12m, 3h 05m
@@ -231,9 +257,10 @@ test "keeps everything through a write and a read" {
     s.finish(86400 * 10 + 60, 0, 0)
     s.choose("gba", "one")
     s.choose("gba", "two")
+    s.show_on("gba", "small")
     s.running = .Some(Running { key: "z", since: 5 })
     let bytes = s.write()
     let .Some(back) = read(bytes) else { assert false; return }
-    assert back.write() == bytes && back.still && back.accent == "Sky" && back.boards[0].items.len() == 10 && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
+    assert back.write() == bytes && back.still && back.accent == "Sky" && back.screen("gba") == .Some("small") && back.boards[0].items.len() == 10 && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
     assert read(b"nope") is .None
 }

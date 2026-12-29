@@ -2,6 +2,7 @@ package dev.bloodycocoon;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityOptions;
 import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -10,15 +11,19 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.hardware.display.DisplayManager;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.DisplayMetrics;
+import android.view.Display;
 import android.view.GestureDetector;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -47,10 +52,16 @@ public final class MainActivity extends Activity {
     static { System.loadLibrary("bloody"); }
 
     private static final int BUTTON = 1, STATUS = 2, PICTURE = 3, TYPED = 4, APPS = 5, BACK_AGAIN = 6, FAILED = 7,
-            SWIPE = 8, HOLD = 9, COVER = 10, TOLD = 11, START = 12, PLATFORMS = 13, DRIFT = 14, PICKED = 15, WIDGETS = 16, WIDGET = 17;
+            SWIPE = 8, HOLD = 9, COVER = 10, TOLD = 11, START = 12, PLATFORMS = 13, DRIFT = 14, PICKED = 15, WIDGETS = 16, WIDGET = 17,
+            SAID = 19;
+    static final int FULL = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+    /** Where the game that was started is. */
+    private static final int NOWHERE = 0, HERE = 1, OTHER = 2;
     private static final int PICK = 10;
 
-    private static WeakReference<MainActivity> current = new WeakReference<>(null);
+    static WeakReference<MainActivity> current = new WeakReference<>(null);
 
     private final ExecutorService pictures = Executors.newFixedThreadPool(2);
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -60,7 +71,7 @@ public final class MainActivity extends Activity {
     private boolean started;
     private long screenOff, away;
     private Object stay;
-    private int stick;
+    private int playing = NOWHERE;
     private boolean moving, showing;
     private long restAt;
     private final Runnable drift = this::drift;
@@ -93,6 +104,7 @@ public final class MainActivity extends Activity {
         both.addView(view);
         both.addView(widgets.layer);
         setContentView(both);
+        view.setSystemUiVisibility(FULL);
         view.requestFocus();
         touch = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
@@ -115,6 +127,99 @@ public final class MainActivity extends Activity {
         filter.addAction(Intent.ACTION_POWER_CONNECTED);
         filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
         registerReceiver(watch, filter);
+        getSystemService(DisplayManager.class).registerDisplayListener(displays, null);
+    }
+
+    // The other screen
+
+    private final DisplayManager.DisplayListener displays = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) { screens(); }
+        @Override public void onDisplayRemoved(int id) { screens(); }
+        @Override public void onDisplayChanged(int id) { }
+    };
+
+    private void screens() { if (showing) { beside(); status(STATUS); } }
+
+    private Display here() { return Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay(); }
+
+    /** The first screen that apps may use besides the library's, or null. */
+    Display otherDisplay() {
+        Display here = here();
+        if (Build.VERSION.SDK_INT < 30 || here == null) return null;
+        for (Display d : getSystemService(DisplayManager.class).getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)) {
+            if (d.getDisplayId() != here.getDisplayId() && (d.getFlags() & Display.FLAG_PRIVATE) == 0) return d;
+        }
+        return null;
+    }
+
+    private static double inches(Display d) {
+        DisplayMetrics m = new DisplayMetrics();
+        d.getRealMetrics(m);
+        return Math.hypot(m.widthPixels / m.xdpi, m.heightPixels / m.ydpi);
+    }
+
+    /** Puts {@link Beside} on the other screen, if there is one and it isn't there. */
+    private void beside() {
+        Display other = otherDisplay();
+        Beside there = Beside.current.get();
+        if (there != null && !there.isFinishing()) {
+            if (other != null && there.getDisplay() != null && there.getDisplay().getDisplayId() == other.getDisplayId()) return;
+            there.finish();
+        }
+        if (other == null) return;
+        try {
+            startActivity(new Intent(this, Beside.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION),
+                    ActivityOptions.makeBasic().setLaunchDisplayId(other.getDisplayId()).toBundle());
+        } catch (SecurityException e) { /* This screen is closed to apps. */ }
+    }
+
+    /** The other screen is showing {@link Beside} again, so a game there has ended. */
+    void uncovered() { if (playing == OTHER) returned(); }
+
+    private void returned() {
+        playing = NOWHERE;
+        refuse(this, false);
+        status(BACK_AGAIN);
+    }
+
+    /** Whether Android sends buttons to this screen. */
+    private boolean front;
+
+    @Override public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        front = top;
+        refuse(this, playing == OTHER && !front);
+    }
+
+    /**
+     * Has a window refuse the focus, so that touching it doesn't take the buttons from a game on the other screen.
+     * The screen that Android sends buttons to must always have a window that takes them, or it calls the app frozen.
+     */
+    static void refuse(Activity a, boolean on) {
+        if (on) a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        else a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+    }
+
+    boolean playingHere() { return playing == HERE; }
+
+    /** Has buttons go to this screen. Does nothing during a game. */
+    void front() { if (playing == NOWHERE && showing) toFront(); }
+
+    private void toFront() {
+        startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_ANIMATION),
+                here() == null ? null : ActivityOptions.makeBasic().setLaunchDisplayId(here().getDisplayId()).toBundle());
+    }
+
+    /** Whether the library has a use for this key. */
+    boolean takes(KeyEvent e) {
+        int key = e.getKeyCode();
+        return playing == NOWHERE && (button(key) >= 0 || key == KeyEvent.KEYCODE_BUTTON_L2 || key == KeyEvent.KEYCODE_BUTTON_R2);
+    }
+
+    /** Back to the library while a game may still be running. */
+    private void library() {
+        if (playing == OTHER) returned();
+        toFront();
     }
 
     /** Moves the background ten times a second, until nobody has touched the device for a while. */
@@ -131,6 +236,12 @@ public final class MainActivity extends Activity {
         view.postDelayed(drift, 100);
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // The Home button, pressed during a game on the other screen.
+        if (playing == OTHER) returned();
+    }
+
     @Override protected void onStart() {
         super.onStart();
         widgets.start();
@@ -138,11 +249,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         widgets.stop();
+        // Leaving for something other than a game, or for sleep, gives the other screen back.
+        Beside there = Beside.current.get();
+        if (there != null && playing == NOWHERE && getSystemService(PowerManager.class).isInteractive()) there.finish();
         super.onStop();
     }
 
     @Override protected void onPause() {
         showing = false;
+        stick(-1);
         super.onPause();
     }
 
@@ -153,6 +268,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         unregisterReceiver(watch);
+        getSystemService(DisplayManager.class).unregisterDisplayListener(displays);
+        view.removeCallbacks(again);
+        if (current.get() == this && Beside.current.get() != null) Beside.current.get().finish();
         pictures.shutdownNow();
         network.shutdownNow();
         super.onDestroy();
@@ -163,9 +281,15 @@ public final class MainActivity extends Activity {
         current = new WeakReference<>(this);
         holdBack();
         wake();
-        status(started ? BACK_AGAIN : START);
+        // Back in front, so a game here has ended. So has one whose screen went away.
+        if (playing == HERE || otherDisplay() == null) playing = NOWHERE;
+        refuse(this, playing == OTHER && !front);
+        if (Beside.current.get() != null) Beside.current.get().refuse();
+        // Waking up beside a game on the other screen isn't coming back from it.
+        status(!started ? START : playing == OTHER ? STATUS : BACK_AGAIN);
         started = true;
         showing = true;
+        beside();
         active();
     }
 
@@ -197,9 +321,7 @@ public final class MainActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused) {
-            view.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
-                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            view.setSystemUiVisibility(FULL);
         }
     }
 
@@ -223,27 +345,74 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** The D-pad key that is down, or -1. */
+    private int pad = -1;
+    /** The last D-pad key and when it changed. The hat stays quiet about it until it lets go. */
+    private int told = -1;
+    private long toldAt;
+    /** Where the stick or hat points, or -1, and when it got there. */
+    private int stick = -1;
+    private long stickAt;
+    private final Runnable again = this::again;
+
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
-        int b = button(e.getKeyCode());
+        int key = e.getKeyCode();
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (key == KeyEvent.KEYCODE_BUTTON_L2 || key == KeyEvent.KEYCODE_BUTTON_R2) {
+            active();
+            if (down && e.getRepeatCount() == 0) post(SWIPE, put(new JSONObject(), "by", key == KeyEvent.KEYCODE_BUTTON_L2 ? "-1" : "1"));
+            return true;
+        }
+        int b = button(key);
         if (b < 0) return super.dispatchKeyEvent(e);
         active();
-        if (e.getAction() == KeyEvent.ACTION_DOWN && (e.getRepeatCount() == 0 || b < 4)) press(b);
+        if (b < 4) {
+            // A pad may report one press both as a key and as a hat. The key wins.
+            boolean twice = down && e.getRepeatCount() == 0 && stick == b && SystemClock.uptimeMillis() - stickAt < 60;
+            pad = down ? b : -1;
+            told = b;
+            toldAt = SystemClock.uptimeMillis();
+            if (down) stick(-1);
+            if (twice) return true;
+        }
+        if (down && (e.getRepeatCount() == 0 || b < 4)) press(b);
         return true;
     }
 
+    void back() { press(5); }
+
     private void press(int b) { send(BUTTON, new byte[] { (byte) b }); }
 
-    /** Turns the hat and left stick into single presses. */
+    /** Presses `way` now and, while it is held, again and again. -1 lets go. */
+    private void stick(int way) {
+        view.removeCallbacks(again);
+        stick = way;
+        if (way < 0) return;
+        stickAt = SystemClock.uptimeMillis();
+        press(way);
+        view.postDelayed(again, 380);
+    }
+
+    private void again() {
+        if (stick < 0 || !showing) return;
+        active();
+        press(stick);
+        view.postDelayed(again, 80);
+    }
+
+    /** Turns the hat and left stick into presses. */
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         if ((e.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK || e.getAction() != MotionEvent.ACTION_MOVE) {
             return super.dispatchGenericMotionEvent(e);
         }
         float x = e.getAxisValue(MotionEvent.AXIS_HAT_X) + e.getAxisValue(MotionEvent.AXIS_X);
         float y = e.getAxisValue(MotionEvent.AXIS_HAT_Y) + e.getAxisValue(MotionEvent.AXIS_Y);
-        int now = Math.max(Math.abs(x), Math.abs(y)) < 0.5f ? 0
-                : Math.abs(x) > Math.abs(y) ? (x < 0 ? 3 : 4) : (y < 0 ? 1 : 2);
-        if (now != stick && now != 0) press(now - 1);
-        stick = now;
+        float far = Math.max(Math.abs(x), Math.abs(y));
+        int now = Math.abs(x) > Math.abs(y) ? (x < 0 ? 2 : 3) : (y < 0 ? 0 : 1);
+        // Lets go later than it takes hold, so a stick resting near the edge doesn't chatter.
+        if (far < (stick < 0 ? 0.55f : 0.4f)) now = -1;
+        if (now != told && pad < 0 && SystemClock.uptimeMillis() - toldAt > 60) told = -1;
+        if (now != stick && (now < 0 || (pad < 0 && now != told))) { active(); stick(now); }
         return true;
     }
 
@@ -281,6 +450,8 @@ public final class MainActivity extends Activity {
         put(o, "tz", TimeZone.getDefault().getOffset(now) / 1000);
         put(o, "battery", battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
         put(o, "charging", battery.isCharging());
+        Display other = otherDisplay();
+        put(o, "other", other == null ? "" : inches(other) > inches(here()) ? "large" : "small");
         put(o, "granted", granted());
         put(o, "online", getSystemService(ConnectivityManager.class).getActiveNetwork() != null);
         put(o, "night", (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
@@ -322,7 +493,16 @@ public final class MainActivity extends Activity {
         try {
             JSONObject c = new JSONObject(new String(data, StandardCharsets.UTF_8));
             switch (c.getString("do")) {
-                case "picture": a.pictures.execute(() -> a.picture(c.optString("path"), c.optInt("size", 256))); break;
+                case "picture": a.pictures.execute(() -> a.picture(c.optString("path"), c.optInt("size", 256), c.optBoolean("second"))); break;
+                case "side": {
+                    Beside.latest = data;
+                    a.runOnUiThread(() -> { Beside there = Beside.current.get(); if (there != null) there.refresh(); });
+                    break;
+                }
+                case "say": {
+                    if (c.optString("what").equals("library")) a.runOnUiThread(a::library); else a.post(SAID, c);
+                    break;
+                }
                 case "apps": a.pictures.execute(() -> a.apps(c.optJSONArray("list"))); break;
                 case "covers": a.network.execute(() -> Net.covers(a, c.optJSONArray("list"))); break;
                 case "update": a.network.execute(() -> Net.update(a)); break;
@@ -347,9 +527,12 @@ public final class MainActivity extends Activity {
     void told(String text) { tell(TOLD, text); }
     void newPlatforms() { send(PLATFORMS, null); tell(TOLD, "Platforms updated"); }
 
-    private void picture(String path, int size) {
+    private void picture(String path, int size, boolean second) {
         byte[] data = Pictures.load(path, size);
-        if (data != null) send(PICTURE, data);
+        if (data == null) return;
+        if (!second) { send(PICTURE, data); return; }
+        Beside there = Beside.current.get();
+        if (there != null) there.send(PICTURE, data);
     }
 
     private void apps(JSONArray list) {
@@ -482,7 +665,15 @@ public final class MainActivity extends Activity {
         away = 0;
         screenOff = 0;
         try {
-            startActivity(intent(c));
+            Display to = c.optBoolean("other") ? otherDisplay() : null;
+            boolean away = to != null;
+            if (to == null) to = here();
+            playing = away ? OTHER : HERE;
+            startActivity(intent(c), to == null ? null : ActivityOptions.makeBasic().setLaunchDisplayId(to.getDisplayId()).toBundle());
+            // Touching the free screen mustn't take the buttons from the game on the other.
+            Beside there = Beside.current.get();
+            if (away) refuse(this, !front); else if (there != null) there.refuse();
+            return;
         } catch (android.content.ActivityNotFoundException e) {
             tell(FAILED, "The player couldn't be started");
         } catch (SecurityException e) {
@@ -490,5 +681,6 @@ public final class MainActivity extends Activity {
         } catch (NumberFormatException e) {
             tell(FAILED, "This file has no ID the player can use");
         }
+        playing = NOWHERE;
     }
 }

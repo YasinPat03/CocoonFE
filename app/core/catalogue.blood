@@ -22,10 +22,39 @@ pub struct Platform {
     pub players: Vec<Player>
 }
 
-const FOLDER_COLORS: [(str, u32); 10] = [
-    ("breeze", 0x5AA9E6), ("coral", 0xF2766B), ("dawn", 0xF0A36B), ("mint", 0x5FCFA5), ("obsidian", 0x4A4E5A),
-    ("orchid", 0xC77DDB), ("slate", 0x7B8AA0), ("stormy", 0x55708C), ("sunflower", 0xE8BE45), ("wisteria", 0x8F86E0),
-]
+const RED: u32 = 0xE5484D
+const ORANGE: u32 = 0xF07C35
+const AMBER: u32 = 0xF2B02E
+const LIME: u32 = 0x93C635
+const GREEN: u32 = 0x35B266
+const TEAL: u32 = 0x18B3A6
+const SKY: u32 = 0x38A3EF
+const BLUE: u32 = 0x4A70EA
+const VIOLET: u32 = 0x7A5AEA
+const PURPLE: u32 = 0xA854DE
+const PINK: u32 = 0xE0509F
+
+/// The folder colour of a console. The common ones are picked so that neighbours differ.
+pub fn folder_color(id: str) -> u32 {
+    match id {
+        "gamegear" | "mame" | "nes" | "switch" | "amiga" | "virtualboy" => RED
+        "dreamcast" | "psx" | "atari2600" | "atarilynx" | "wonderswancolor" => ORANGE
+        "gbc" | "neogeo" | "tg16" | "3do" | "atari7800" => AMBER
+        "gb" | "xbox" | "pico8" | "dos" => LIME
+        "n64" | "xbox360" | "msx" => GREEN
+        "mastersystem" | "ngpc" | "psp" | "wiiu" | "sg-1000" | "ports" => TEAL
+        "genesis" | "nds" | "saturn" | "wii" | "scummvm" => SKY
+        "fbneo" | "ps2" | "c64" | "ngp" => BLUE
+        "gba" | "psvita" | "snes" | "sega32x" => VIOLET
+        "fds" | "atarijaguar" | "ndsi" | "wonderswan" => PURPLE
+        "gc" | "n3ds" | "ps3" | "segacd" | "pokemini" => PINK
+        _ => {
+            let sum: u64 = 0
+            for b in std.bytes.of_str(id) { sum = (sum * 31 + b.to_u64()) % 9973 }
+            [RED, ORANGE, AMBER, LIME, GREEN, TEAL, SKY, BLUE, VIOLET, PURPLE, PINK][sum % 11]
+        }
+    }
+}
 
 /// Folder names people use that aren't in the catalogue.
 const ALSO: [(str, str); 26] = [
@@ -84,13 +113,7 @@ pub fn read(bytes: [u8]) -> Vec<Platform> {
         for a in ALSO {
             if a.1 == id { folders.push(a.0.clone()) }
         }
-        let color: u32 = 0x7B8AA0
-        if p.get("cocoon") is .Some(c) {
-            let named = text(c, "folder")
-            for f in FOLDER_COLORS {
-                if f.0 == named { color = f.1 }
-            }
-        }
+        let color = folder_color(id)
         let players: Vec<Player> = []
         for q in p.items_at("players") {
             players.push(Player {

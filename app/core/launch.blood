@@ -41,8 +41,9 @@ priv fn fill(s: str, path: str, tags: Tags) -> str {
 
 priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
 
-pub fn command(p: bloody.catalogue.Player, path: str, tags: Tags) -> cocoon.node.Node {
-    let out: Vec<cocoon.node.Pair> = [pair("do", .Text("launch")), pair("path", .Text(path.clone()))]
+/// `other` starts it on the screen the library isn't on.
+pub fn command(p: bloody.catalogue.Player, path: str, tags: Tags, other: bool) -> cocoon.node.Node {
+    let out: Vec<cocoon.node.Pair> = [pair("do", .Text("launch")), pair("path", .Text(path.clone())), pair("other", .Bool(other))]
     let cats: Vec<cocoon.node.Node> = []
     let flags: Vec<cocoon.node.Node> = []
     let extras: Vec<cocoon.node.Node> = []
@@ -95,7 +96,7 @@ test "fills in the file, tags and typed extras" {
     let p = bloody.catalogue.Player { id: "x", name: "X", exts: ["dpt"], args:
         "-n a.b/.C\n-a act\n-d {file.uri}\n--esa P -r,{tags.vita_game_id}\n-e ROM {file.path}\n--activity-clear-top" }
     let out = std.bytes.Bytes.new()
-    cocoon.node.push_json(mut out, command(p, "/r/my game.dpt", Tags { text: "# T\n[vita_game_id] PCSE1\n", ext: "dpt" }))
+    cocoon.node.push_json(mut out, command(p, "/r/my game.dpt", Tags { text: "# T\n[vita_game_id] PCSE1\n", ext: "dpt" }, false))
     let json = std.text.from_utf8_lossy(out)
     assert json.contains("\"component\":\"a.b/.C\"") && json.contains("\"data\":\"{file.uri}\"")
     assert json.contains("[\"list\",\"P\",\"-r,PCSE1\"]") && json.contains("[\"text\",\"ROM\",\"/r/my game.dpt\"]")

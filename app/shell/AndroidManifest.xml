@@ -25,6 +25,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <activity android:name=".Beside" android:exported="false" android:launchMode="singleInstance" android:taskAffinity=""
+            android:excludeFromRecents="true" android:resizeableActivity="true" android:windowLayoutInDisplayCutoutMode="shortEdges"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density" />
         <provider android:name=".Files" android:authorities="dev.bloodycocoon.files" android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>
