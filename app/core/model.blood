@@ -327,7 +327,7 @@ priv fn Model.settings_menu(mut m: Model) {
     rows.push(row("Scan again", "${m.games.len()} games", .Rescan))
     rows.push(row("Download missing covers", "thumbnails.libretro.com", .Covers))
     rows.push(row("Update platforms", "", .Update))
-    if !m.saved.hidden.is_empty() { rows.push(row("Show hidden games", "${m.saved.hidden.len()}", .Unhide)) }
+    if !m.saved.hidden.is_empty() { rows.push(row("Unhide all games", "${m.saved.hidden.len()}", .Unhide)) }
     m.show_menu("Menu", move rows)
 }
 

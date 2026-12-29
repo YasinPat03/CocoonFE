@@ -23,6 +23,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -279,6 +280,7 @@ public final class MainActivity extends Activity {
         EditText field = new EditText(this);
         field.setInputType(InputType.TYPE_CLASS_TEXT);
         field.setSingleLine();
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN);
         field.setText(c.optString("value"));
         field.selectAll();
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(c.optString("title")).setView(field)

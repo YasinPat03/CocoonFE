@@ -7,6 +7,7 @@ on:
       - "amber/**"
       - "tools/**"
       - "package.*"
+      - "workspace.blood"
       - ".github/workflows/check-platforms.yml"
   push:
     branches: [main]
@@ -15,6 +16,7 @@ on:
       - "amber/**"
       - "tools/**"
       - "package.*"
+      - "workspace.blood"
       - ".github/workflows/check-platforms.yml"
 
 permissions:
@@ -40,7 +42,7 @@ jobs:
         run: blood build cocoon.main -o "$RUNNER_TEMP/cocoon"
 
       - name: Test the tool
-        run: blood test
+        run: cd tools && blood test
 
       - name: Get the published catalogue
         run: |
@@ -56,4 +58,5 @@ jobs:
           "$RUNNER_TEMP/cocoon" check "${previous[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build
-        run: "$RUNNER_TEMP/cocoon" build --out dist
+        run: |
+          "$RUNNER_TEMP/cocoon" build --out dist

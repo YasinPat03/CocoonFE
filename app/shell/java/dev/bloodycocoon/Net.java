@@ -1,6 +1,5 @@
 package dev.bloodycocoon;
 
-import android.net.Uri;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -35,6 +34,9 @@ final class Net {
         } finally { c.disconnect(); }
     }
 
+    /** Uri.encode leaves parentheses alone, and the cover server answers 404 to those. */
+    private static String escape(String s) throws IOException { return java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20"); }
+
     /** Each entry is a game's key, its system, its name there and where the cover goes. */
     static void covers(MainActivity a, JSONArray list) {
         int found = 0;
@@ -43,7 +45,7 @@ final class Net {
             JSONArray x = list.optJSONArray(i);
             File to = new File(x.optString(3));
             try {
-                byte[] data = get("https://thumbnails.libretro.com/" + Uri.encode(x.optString(1)) + "/Named_Boxarts/" + Uri.encode(x.optString(2)) + ".png");
+                byte[] data = get("https://thumbnails.libretro.com/" + escape(x.optString(1)) + "/Named_Boxarts/" + escape(x.optString(2)) + ".png");
                 if (data == null) continue;
                 File dir = to.getParentFile();
                 if (dir == null || !dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't make " + dir);

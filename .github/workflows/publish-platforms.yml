@@ -50,7 +50,8 @@ jobs:
           "$RUNNER_TEMP/cocoon" check "${previous[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build
-        run: "$RUNNER_TEMP/cocoon" build --out dist --previous published
+        run: |
+          "$RUNNER_TEMP/cocoon" build --out dist --previous published
 
       - name: Publish
         run: |

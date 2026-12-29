@@ -78,6 +78,7 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, sti
             if kind == ui.engine.EV_RESIZE {
                 live.app.m.width = a.to_f32() / 16.0
                 live.app.m.height = b.to_f32() / 16.0
+                live.surface.inner.window.invalidate()
             }
             ui.android.route(mut live.surface.inner.window, mut live.app, ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns })
         }
