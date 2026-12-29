@@ -3,6 +3,10 @@ namespace bloody.theme
 
 pub struct Theme {
     pub name: str
+    /// The folder of a theme that was made for Cocoon, which tells apart two of the same name.
+    pub id: str = ""
+    /// It came from the shop in this app, which may also take it away again.
+    pub ours: bool = false
     /// The background, from top to bottom.
     pub back: u32
     pub back2: u32
@@ -37,6 +41,9 @@ pub fn dark() -> Theme {
     Theme { name: "Dark", back: 0x3C3C40, back2: 0x19191C, panel: 0x2A2A2E, inset: 0x414148, text: 0xF6F6F8, dim: 0xABACB6
         accent: 0x7CDB8A, accent2: 0x08CFB6, dark: true }
 }
+
+/// What a theme is remembered by.
+pub fn Theme.key(t: Theme) -> str { if t.id.is_empty() { t.name.clone() } else { t.id.clone() } }
 
 /// The first two follow the device.
 pub fn built_in() -> Vec<Theme> {
@@ -108,9 +115,11 @@ pub fn read(bytes: [u8], dir: str) -> Option<Theme> {
 
 /// Where Cocoon keeps the themes a person installed. They are read from there and never copied.
 pub const COCOON: str = "/storage/emulated/0/Cocoon"
+/// Where this app's own shop puts them, in the same way.
+pub const SILK: str = "/storage/emulated/0/BloodyCocoon/silk"
 
 /// "#RRGGBB", with or without an opacity, or "rgba(…)" in a Cocoon theme.
-priv fn colour(n: cocoon.node.Node, key: str, other: u32) -> u32 {
+pub fn colour(n: cocoon.node.Node, key: str, other: u32) -> u32 {
     let s = bloody.catalogue.text(n, key)
     if s.len() == 9 { s = std.text.show(s[..7]) }
     hex(s) ?? other
@@ -119,10 +128,33 @@ priv fn colour(n: cocoon.node.Node, key: str, other: u32) -> u32 {
 /// How bright a colour looks, up to 2550.
 priv fn light_of(c: u32) -> u32 { ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255) }
 
+/// How much light a colour gives, from 0 to 1.
+priv fn glow(c: u32) -> f32 {
+    let (r, g, b) = (((c >> 16) & 255).to_f32() / 255.0, ((c >> 8) & 255).to_f32() / 255.0, (c & 255).to_f32() / 255.0)
+    r * r * 0.2126 + g * g * 0.7152 + b * b * 0.0722
+}
+
+/// How far apart two colours are for reading, from 1 to 21.
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let (x, y) = (glow(a), glow(b))
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+/// `ink`, moved towards `text` for as long as it can't be read on `paper`.
+pub fn legible(ink: u32, paper: u32, text: u32) -> u32 {
+    let out = ink
+    for step in 1..=8 {
+        if contrast(out, paper) >= 2.9 { break }
+        out = mix(ink, text, (step * 32).to_u32())
+    }
+    out
+}
+
 priv fn picture(dir: str, file: str) -> str { if file.is_empty() || file.contains("/") { "" } else { "$dir/wallpapers/$file" } }
 
-/// Reads the theme.json of a theme made for Cocoon. `dir` is its folder.
-pub fn read_cocoon(bytes: [u8], dir: str) -> Option<Theme> {
+/// Reads the theme.json of a theme made for Cocoon: the one called `id` of those that `home` holds.
+pub fn read_cocoon(bytes: [u8], home: str, id: str) -> Option<Theme> {
+    let dir = "$home/themes/$id"
     let n = cocoon.node.from_json(bytes) catch { _ => return .None }
     let name = bloody.catalogue.text(n, "name")
     let .Some(c) = n.find("color_scheme") else { return .None }
@@ -136,19 +168,19 @@ pub fn read_cocoon(bytes: [u8], dir: str) -> Option<Theme> {
     let far = if light_of(panel) > light_of(back) { light_of(panel) - light_of(back) } else { light_of(back) - light_of(panel) }
     if far < 100 { panel = if is_dark { mix(panel, text, 26) } else { 0xFFFFFF } }
     let accent = colour(c, "accent_gradient_start", base.accent)
-    let t = Theme { name, back, back2: colour(c, "background_gradient_end", base.back2), panel, inset: mix(panel, text, 40), text
+    let t = Theme { name, id: id.clone(), ours: home == SILK, back, back2: colour(c, "background_gradient_end", base.back2), panel, inset: mix(panel, text, 40), text
         // Some are too faint for small words.
-        dim: mix(colour(c, "text_secondary", base.dim), text, 70), accent, accent2: colour(c, "accent_gradient_end", mix(accent, 0, 48)), dark: is_dark }
+        dim: legible(mix(colour(c, "text_secondary", base.dim), text, 70), panel, text), accent, accent2: colour(c, "accent_gradient_end", mix(accent, 0, 48)), dark: is_dark }
     t.wallpaper = picture(dir, bloody.catalogue.text(n, "wallpaper_external"))
     t.top = picture(dir, bloody.catalogue.text(n, "wallpaper_main"))
     for a in n.items_at("asset_refs") {
         let id = bloody.catalogue.text(a, "id")
         if id.is_empty() || id.contains("/") || id.contains("|") { continue }
         match bloody.catalogue.text(a, "category") {
-            "smart_folders" => t.icons = "$COCOON/assets/smart_folders/$id/smart_folders"
-            "icon_overlays" => t.frames = "$COCOON/assets/icon_overlays/$id/icon_overlays"
-            "sounds" => t.sounds = "$COCOON/assets/sounds/$id/sounds"
-            "music" => t.music = "$COCOON/assets/music/$id/music"
+            "smart_folders" => t.icons = "$home/assets/smart_folders/$id/smart_folders"
+            "icon_overlays" => t.frames = "$home/assets/icon_overlays/$id/icon_overlays"
+            "sounds" => t.sounds = "$home/assets/sounds/$id/sounds"
+            "music" => t.music = "$home/assets/music/$id/music"
             _ => {}
         }
     }
@@ -161,10 +193,18 @@ pub fn read_cocoon(bytes: [u8], dir: str) -> Option<Theme> {
 
 test "reads a theme made for Cocoon" {
     let src = "{\"name\":\"W\",\"theme_mode\":\"oled\",\"color_scheme\":{\"background_gradient_start\":\"#000000\",\"card_gradient_start\":\"#00000066\",\"text_primary\":\"#FFFFFF\",\"accent_gradient_start\":\"#90BDF8\"},\"settings\":{\"icon_roundness\":0.325},\"wallpaper_external\":\"e.png\",\"wallpaper_main\":\"../m.png\",\"asset_refs\":[{\"id\":\"w-1\",\"category\":\"sounds\"},{\"id\":\"../x\",\"category\":\"music\"}]}"
-    let .Some(t) = read_cocoon(std.bytes.of_str(src), "/c/w") else { assert false; return }
+    let .Some(t) = read_cocoon(std.bytes.of_str(src), "/c", "w") else { assert false; return }
     assert t.dark && t.accent == 0x90BDF8 && t.panel != t.back && t.round > 0.32 && t.round < 0.33
-    assert t.wallpaper == "/c/w/wallpapers/e.png" && t.top.is_empty() && t.sounds == "$COCOON/assets/sounds/w-1/sounds" && t.music.is_empty()
-    assert read_cocoon(b"{\"name\":\"x\"}", "/c") is .None
+    assert t.wallpaper == "/c/themes/w/wallpapers/e.png" && t.top.is_empty() && t.id == "w" && t.key() == "w" && !t.ours && t.sounds == "/c/assets/sounds/w-1/sounds" && t.music.is_empty()
+    assert read_cocoon(b"{\"name\":\"x\"}", "/c", "x") is .None
+}
+
+test "words stay readable on any panel" {
+    // Pink on red goes nearly white; what reads well already is left alone.
+    assert contrast(0xFFFFFF, 0) > 20.0 && contrast(0x808080, 0x808080) < 1.01
+    let ink = legible(0xFF85AA, 0xFF2A2A, 0xFFFFFF)
+    assert contrast(ink, 0xFF2A2A) >= 2.9 && ink != 0xFF85AA
+    assert legible(0x7CDB8A, 0x2A2A2E, 0xF6F6F8) == 0x7CDB8A
 }
 
 test "a theme file fills in from Dark" {

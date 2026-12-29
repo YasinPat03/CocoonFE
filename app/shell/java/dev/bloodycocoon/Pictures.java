@@ -11,7 +11,8 @@ final class Pictures {
      * u16 key length, key, u16 width, u16 height, RGBA. Null when there is no such picture.
      *
      * The key is a path, "blur:" and a path, "f:", how round, whether dark, a theme's frame folder, "|" and a path,
-     * "i:" and a path without its ending, or something for {@link Press}.
+     * "i:" and a path without its ending, "shop:" and a theme, "h:" and
+     * a theme for its preview on white card, "p:" and what to make of a photo, "v:" and a cover for a record, or something for {@link Press}.
      */
     static byte[] load(String key, int size) {
         if (key.startsWith("f:")) {
@@ -26,17 +27,34 @@ final class Pictures {
             }
             return null;
         }
+        if (key.startsWith("shop:")) {
+            String at = Shop.preview(key.substring(5));
+            return at == null ? null : pack(key, decode(at, size), size);
+        }
+        if (key.startsWith("p:")) {
+            String[] p = key.substring(2).split("\n", 6);
+            Bitmap photo = decode(p[5], size);
+            return photo == null ? null : pack(key, Press.polaroid(photo, p[0].equals("whole"), p[1], p[2].equals("1"), p[3], p[4], size), size);
+        }
+        if (key.startsWith("h:")) {
+            String at = Shop.preview(key.substring(2));
+            Bitmap shot = at == null ? null : decode(at, size);
+            return shot == null ? null : pack(key, Press.hung(shot, size), size);
+        }
+        if (key.startsWith("v:")) return pack(key, Press.record(key.length() > 2 ? decode(key.substring(2), size / 2) : null, size), size);
         Bitmap made = key.startsWith("/") ? null : Press.print(key, size);
         return pack(key, made != null ? made : decode(key.startsWith("blur:") ? key.substring(5) : key, size), size);
     }
 
     /** A picture file, or the first frame of a video, no more than twice as big as needed. */
     private static Bitmap decode(String path, int size) {
-        if (path.endsWith(".mp4") || path.endsWith(".webm")) {
+        if (path.matches("(?i).*\\.(mp4|webm|mkv|m4v|3gp)")) {
             MediaMetadataRetriever film = new MediaMetadataRetriever();
             try {
                 film.setDataSource(path);
-                return film.getFrameAtTime(0);
+                // Many begin in the dark.
+                Bitmap later = film.getFrameAtTime(1500000);
+                return later != null ? later : film.getFrameAtTime(0);
             } catch (RuntimeException e) { return null; }
             finally { try { film.release(); } catch (Exception e) { /* It has nothing left to let go of. */ } }
         }

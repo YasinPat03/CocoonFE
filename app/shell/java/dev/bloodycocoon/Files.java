@@ -40,7 +40,18 @@ public final class Files extends ContentProvider {
         } catch (FileNotFoundException e) { return null; }
     }
 
-    @Override public String getType(Uri uri) { return "application/octet-stream"; }
+    /** Players get every game as plain bytes. Pictures and films from the scrapbook go to apps that ask what they are. */
+    static String type(String name) {
+        String low = name.toLowerCase(java.util.Locale.ROOT), end = low.substring(low.lastIndexOf('.') + 1);
+        switch (end) {
+            case "png": case "webp": return "image/" + end;
+            case "jpg": case "jpeg": return "image/jpeg";
+            case "mp4": case "webm": return "video/" + end;
+            default: return "application/octet-stream";
+        }
+    }
+
+    @Override public String getType(Uri uri) { return type(uri.getPath()); }
     @Override public Uri insert(Uri uri, ContentValues v) { throw new UnsupportedOperationException(); }
     @Override public int delete(Uri uri, String where, String[] args) { throw new UnsupportedOperationException(); }
     @Override public int update(Uri uri, ContentValues v, String where, String[] args) { throw new UnsupportedOperationException(); }

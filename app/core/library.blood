@@ -25,6 +25,27 @@ priv fn is_art(dir: str) -> bool {
     false
 }
 
+/// Endings that belong to one console and nothing else. Such a file is put with its console wherever it lies, since
+/// emulators ask for one folder and people end up with everything in it.
+const PLAINLY: [(str, str); 40] = [
+    ("3ds", "n3ds"), ("cci", "n3ds"), ("cxi", "n3ds"), ("cia", "n3ds"), ("3dsx", "n3ds"), ("zcci", "n3ds"), ("zcxi", "n3ds"), ("zcia", "n3ds"),
+    ("nds", "nds"), ("gba", "gba"), ("gbc", "gbc"), ("gb", "gb"), ("nes", "nes"), ("sfc", "snes"), ("smc", "snes"), ("z64", "n64"), ("n64", "n64"), ("v64", "n64"),
+    ("xci", "switch"), ("nsp", "switch"), ("nsz", "switch"), ("xcz", "switch"), ("wux", "wiiu"), ("wua", "wiiu"), ("wbfs", "wii"), ("vb", "virtualboy"),
+    ("gg", "gamegear"), ("sms", "mastersystem"), ("32x", "sega32x"), ("pce", "tg16"), ("ngp", "ngp"), ("ws", "wonderswan"), ("wsc", "wonderswancolor"),
+    ("lnx", "atarilynx"), ("a26", "atari2600"), ("a52", "atari5200"), ("a78", "atari7800"), ("vpk", "psvita"), ("p8", "pico8"), ("fds", "fds"),
+]
+
+/// The console a file plainly belongs to, whatever folder it is in.
+priv fn plainly(file: str, platforms: Vec<bloody.catalogue.Platform>) -> Option<u64> {
+    let .Some(dot) = bloody.catalogue.seek_last(file, ".") else { return .None }
+    let end = std.text.lower(std.text.show(file[dot + 1..]))
+    for x in PLAINLY {
+        if x.0 != end { continue }
+        for i in 0..platforms.len() { if platforms[i].id == x.1 && platforms[i].takes(file) { return .Some(i) } }
+    }
+    .None
+}
+
 /// "Zelda, The - Oracle (USA) [!].gb" is "The Zelda - Oracle".
 pub fn title_of(file: str) -> str {
     let end = file.len()
@@ -47,21 +68,43 @@ pub fn title_of(file: str) -> str {
 
 pub fn scan(root: str, platforms: Vec<bloody.catalogue.Platform>) -> Vec<Game> needs { std.sys.Fs } {
     let games: Vec<Game> = []
+    let loose: Vec<str> = []
     for e in std.sys.Fs.list(root) catch { _ => return games } {
-        if !(e.kind is .Dir) || e.name.starts_with(".") { continue }
+        if e.name.starts_with(".") { continue }
+        if e.kind is .File {
+            // Beside the consoles' folders rather than in one of them.
+            if plainly(e.name, platforms) is .Some(at) { games.push(found(platforms[at], at, root, e.name, e.name)); loose.push(platforms[at].id.clone()) }
+            continue
+        }
         let .Some(at) = bloody.catalogue.at_folder(platforms, e.name) else { continue }
         let first = games.len()
         let dir = "$root/${e.name}"
-        walk(dir, "", at, platforms[at], 0, mut games)
-        attach_art(dir, first, mut games)
+        walk(dir, "", at, platforms, 0, mut games)
+        attach_art(dir, first, platforms, mut games)
+    }
+    if !loose.is_empty() {
+        let mine: Vec<Game> = []
+        for g in games { if g.path == "$root/${g.file}" { mine.push(g.clone()) } }
+        games.retain { g => g.path != "$root/${g.file}" }
+        attach_art(root, 0, platforms, mut mine)
+        for g in mine { games.push(g.clone()) }
     }
     games.sort_by { a, b => std.text.lower(a.title).cmp(std.text.lower(b.title)) }
-    games
+    // The same name in two folders of one console would share its playtime and its place in lists.
+    let seen: std.Map<str, bool> = std.Map.new()
+    let out: Vec<Game> = []
+    for g in games { if !seen.contains(g.key) { seen.insert(g.key.clone(), true); out.push(g.clone()) } }
+    out
 }
 
-priv fn walk(dir: str, under: str, at: u64, p: bloody.catalogue.Platform, depth: u64, mut games: Vec<Game>)
+priv fn found(p: bloody.catalogue.Platform, at: u64, dir: str, rel: str, file: str) -> Game {
+    Game { key: "${p.id}/$rel", path: "$dir/$rel", file: file.clone(), title: title_of(file), platform: at, art: "" }
+}
+
+priv fn walk(dir: str, under: str, at: u64, platforms: Vec<bloody.catalogue.Platform>, depth: u64, mut games: Vec<Game>)
     needs { std.sys.Fs } {
     let here = std.sys.Fs.list(if under.is_empty() { dir.clone() } else { "$dir/$under" }) catch { _ => return }
+    let p = platforms[at]
     // The discs a playlist names show up as one game.
     let discs: Vec<str> = []
     for e in here {
@@ -77,17 +120,17 @@ priv fn walk(dir: str, under: str, at: u64, p: bloody.catalogue.Platform, depth:
         let rel = below(under, e.name)
         if e.kind is .Dir {
             if depth < DEPTH && !e.name.starts_with(".") && !is_art(e.name) {
-                walk(dir, rel, at, p, depth + 1, mut games)
+                walk(dir, rel, at, platforms, depth + 1, mut games)
             }
-        } else if p.takes(e.name) && !discs.contains(e.name) {
-            games.push(Game {
-                key: "${p.id}/$rel", path: "$dir/$rel", file: e.name.clone(), title: title_of(e.name), platform: at, art: ""
-            })
-        }
+        } else if p.takes(e.name) { if !discs.contains(e.name) { games.push(found(p, at, dir, rel, e.name)) } }
+        else if !e.name.starts_with(".") && plainly(e.name, platforms) is .Some(other) { games.push(found(platforms[other], other, dir, rel, e.name)) }
     }
 }
 
 priv fn below(under: str, name: str) -> str { if under.is_empty() { name.clone() } else { "$under/$name" } }
+
+/// A file's name without its ending.
+pub fn trunk(file: str) -> str { if bloody.catalogue.seek_last(file, ".") is .Some(dot) && dot > 0 { std.text.show(file[..dot]) } else { file.clone() } }
 
 pub fn stem(file: str) -> str {
     if bloody.catalogue.seek_last(file, ".") is .Some(dot) && dot > 0 { std.text.lower(std.text.show(file[..dot])) } else { std.text.lower(file) }
@@ -98,18 +141,31 @@ pub fn is_picture(name: str) -> bool {
     low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp")
 }
 
-priv fn attach_art(dir: str, first: u64, mut games: Vec<Game>) needs { std.sys.Fs } {
-    let found: std.Map<str, str> = std.Map.new()
-    let own = if bloody.catalogue.seek_last(dir, "/") is .Some(at) { std.text.show(dir[at + 1..]) } else { "" }
-    for at in [dir.clone(), "$SCRAPED/$own", "${bloody.theme.COCOON}/downloaded_media/$own"] { for sub in ART {
-        for e in std.sys.Fs.list("$at/$sub") catch { _ => [] } {
+/// The names a scraper may keep a game's pictures under: its folder's, and its console's when the two differ.
+pub fn shelves(dir: str, console: str) -> Vec<str> {
+    let own = if bloody.catalogue.seek_last(dir, "/") is .Some(at) { std.text.show(dir[at + 1..]) } else { dir.clone() }
+    if own == console { [own] } else { [console.clone(), own] }
+}
+
+priv fn attach_art(dir: str, first: u64, platforms: Vec<bloody.catalogue.Platform>, mut games: Vec<Game>) needs { std.sys.Fs } {
+    let pictures: std.Map<str, str> = std.Map.new()
+    let names: Vec<str> = []
+    for i in first..games.len() { for n in shelves(dir, platforms[games[i].platform].id) { if !names.contains(n) { names.push(n.clone()) } } }
+    // Beside the games first, then where scrapers keep them.
+    let places: Vec<(str, str)> = [("", dir.clone())]
+    for top in [SCRAPED, "${bloody.theme.COCOON}/downloaded_media"] { for n in names { places.push((n.clone(), "$top/$n")) } }
+    for at in places { for sub in ART {
+        for e in std.sys.Fs.list("${at.1}/$sub") catch { _ => [] } {
             if !is_picture(e.name) { continue }
-            let key = stem(e.name)
-            if !found.contains(key) { found.insert(key, "$at/$sub/${e.name}") }
+            let key = "${at.0}/${stem(e.name)}"
+            if !pictures.contains(key) { pictures.insert(key, "${at.1}/$sub/${e.name}") }
         }
     } }
     for i in first..games.len() {
-        games[i].art = found.get(stem(games[i].file)) ?? ""
+        let name = stem(games[i].file)
+        let from: Vec<str> = [""]
+        for n in shelves(dir, platforms[games[i].platform].id) { from.push(n.clone()) }
+        for n in from { if games[i].art.is_empty() { games[i].art = pictures.get("$n/$name") ?? "" } }
     }
 }
 
@@ -119,4 +175,26 @@ test "cleans file names into titles" {
     assert title_of("(Unnamed).nes") == "(Unnamed)"
     assert title_of("Sonic Adventure 2.gdi") == "Sonic Adventure 2"
     assert title_of("Theme, Theory.gba") == "Theme, Theory"
+}
+
+priv fn takes(id: str, exts: [str]) -> bloody.catalogue.Platform {
+    let list: Vec<str> = []
+    for x in exts { list.push(x.clone()) }
+    bloody.catalogue.Platform { id: id.clone(), name: id.clone(), color: 0, libretro: "", ignore: [], folders: [id.clone()]
+        players: [bloody.catalogue.Player { id: "p", name: "P", exts: move list, args: "" }] }
+}
+
+test "a file that can only be for one console goes with it, whatever folder it is in" {
+    provide { std.sys.MemFs } {
+        for f in ["Gba/Emerald.gba", "Gba/Ultra Sun.cci", "Gba/covers/Emerald.png", "Gba/sysdata/keys.txt", "Gba/._Ultra Sun.cci", "Loose.cci", "notes.txt"] {
+            let .Some(cut) = bloody.catalogue.seek_last("/r/$f", "/") else { continue }
+            std.sys.Fs.make_dir_all(std.text.show("/r/$f"[..cut])) catch { _ => { assert false; return } }
+            std.sys.Fs.write("/r/$f", [1]) catch { _ => { assert false; return } }
+        }
+        std.sys.Fs.make_dir_all("$SCRAPED/n3ds/covers") catch { _ => { assert false; return } }
+        std.sys.Fs.write("$SCRAPED/n3ds/covers/Ultra Sun.png", [1]) catch { _ => { assert false; return } }
+        let games = scan("/r", [takes("gba", ["gba"]), takes("n3ds", ["cci", "3ds"])])
+        assert [g.key.clone() for g in games] == ["gba/Emerald.gba", "n3ds/Loose.cci", "n3ds/Ultra Sun.cci"]
+        assert games[0].art == "/r/Gba/covers/Emerald.png" && games[2].art == "$SCRAPED/n3ds/covers/Ultra Sun.png" && games[2].path == "/r/Gba/Ultra Sun.cci"
+    }
 }

@@ -78,9 +78,18 @@ Since then everything on screen keeps moving for as long as the app is visible, 
 | Screen off (5 seconds) | 10 ms of CPU |
 | Memory, both screens (PSS, several readings) | 141-180 MB, not growing over 12 reopenings |
 
-About a third of that CPU time is the app's own code. The rest is what Android needs to show a new frame on each screen. With animations removed in Android's settings, nothing is drawn while nobody presses anything (checked in the emulator).
+With the scrapbook, theme shop, quick settings and game videos (29 December 2026), on the same Duo with three games and nine test pictures. One run each, both screens at 60 Hz:
 
-With the second restyle, memory went up by about 50 MB because both screens now hold much more artwork. The APK grew from 3.0 to 3.7 MB. The emulator figures in the section above are from before this restyle.
+| | BloodyCocoon |
+|---|---:|
+| Scrolling 36 rows through the theme shop | 233 frames on each screen, none dropped |
+| A game video playing on the top screen (5 seconds) | 44% of one core |
+| Memory, both screens (PSS) after opening and closing the shop five times | 224-243 MB, not growing |
+| Memory while scrolling through the shop | up to 284 MB |
+
+In the version before that, about a third of the CPU time was the app's own code. The rest is what Android needs to show a new frame on each screen. With animations removed in Android's settings, nothing is drawn while nobody presses anything (checked in the emulator).
+
+With the second restyle, memory went up by about 50 MB because both screens now hold much more artwork. The APK grew from 3.0 to 3.7 MB, and to 4.2 MB with the scrapbook and shop. The emulator figures in the section above are from before this restyle.
 
 Whole-program optimisation (`--lto full`) and building for size (`--opt s`) gave the same startup time and CPU within the noise, so the standard build stays. 120 Hz and battery use haven't been measured yet.
 

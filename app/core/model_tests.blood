@@ -326,16 +326,17 @@ test "settings turn pages, change values in place and keep their place" {
     assert m.saved.rows == 0
     m.press(.Prev)
     m.press(.Down)
+    m.press(.Down)
     m.press(.Accept)
     m.press(.Down)
     m.press(.Accept)
     m.press(.Back)
-    assert m.look().accent == bloody.theme.ACCENTS[0].1 && m.menus[0].rows[1].note == "Mint" && m.menus[0].at == 1
+    assert m.look().accent == bloody.theme.ACCENTS[0].1 && m.menus[0].rows[2].note == "Mint" && m.menus[0].at == 2
     m.press(.Left)
     assert m.saved.accent.is_empty()
     m.press(.Down)
     m.press(.Right)
-    assert m.saved.still && m.menus[0].rows[2].look == .Off
+    assert m.saved.still && m.menus[0].rows[3].look == .Off
     m.other = "large"
     assert m.side().kind == "settings:0" && m.side().title == "Moving background" && !m.side().note.is_empty()
 }
@@ -584,4 +585,87 @@ test "one buddy at a time, on the screen where things happen" {
     assert m.hosts() && m.side().mood.is_empty()
     m.press(.Back)
     assert !m.hosts()
+}
+
+test "asks once which of two apps opens a console's games, and offers the other when one fails" {
+    let m = library(2)
+    m.installed = ["two", "one"]
+    assert m.rivals(0) == [0, 1]
+    m.press(.Accept)
+    assert m.saved.running is .None && m.menus[0].rows[0].label == "two"
+    m.press(.Accept)
+    assert m.saved.running is .Some(_) && m.saved.choice("gba") == .Some("two") && m.menus.is_empty()
+    assert m.saved.brief(m.now + 2, 0) == "gba/0.gba" && m.saved.brief(m.now + 60, 0).is_empty()
+    m.saved.running = .None
+    m.bounced("gba/0.gba")
+    assert m.menus[0].rows[0].label == "Try one"
+    m.press(.Accept)
+    assert m.saved.choice("gba") == .Some("one") && m.saved.running is .Some(_)
+    // One that nobody ever opened isn't worth a question.
+    let n = library(1)
+    n.installed = ["one", "two"]
+    n.asleep = ["one"]
+    n.press(.Accept)
+    assert n.saved.running is .Some(_) && n.menus.is_empty() && n.player_for(0) == .Some(1)
+}
+
+test "the menu opens the scrapbook, the shop and the switches, and B comes back" {
+    let m = library(3)
+    m.go(0)
+    for (label, kind) in [("Scrapbook", "snaps"), ("Theme shop", "shop"), ("Quick settings", "quick:0")] {
+        m.press(.Menu)
+        let rows = [r.label.clone() for r in m.menus[0].rows]
+        assert rows[..4] == ["Search", "Scrapbook", "Theme shop", "Quick settings"]
+        while m.menus[0].rows[m.menus[0].at].label != label { m.press(.Down) }
+        m.press(.Accept)
+        assert !(m.pod is .None) && m.menus.is_empty() && m.side().kind.starts_with(kind[..4])
+        assert m.hints().any { h => h.1 == "Back" }
+        m.press(.Back)
+        assert m.pod is .None && m.side().kind != kind
+    }
+}
+
+test "the tray on the large screen opens the switches and closes them" {
+    let m = library(3)
+    m.press(.Menu)
+    m.said("quick", "")
+    assert m.pod is .Quick && m.menus.is_empty()
+    m.said("quick", "")
+    assert m.pod is .None
+}
+
+priv fn count(m: bloody.model.Model, k: bloody.board.Kind) -> u64 {
+    let n: u64 = 0
+    for i in m.board().0 { if i.kind == k { n += 1 } }
+    n
+}
+
+test "the scrapbook and the music go on the home screen once" {
+    let m = library(3)
+    m.go(0)
+    m.act(.Add(.Snaps))
+    m.act(.Add(.Tune))
+    m.act(.Add(.Tune))
+    assert count(m, .Snaps) == 1 && count(m, .Tune) == 1
+    m.act(.AddMenu)
+    let rows = [r.label.clone() for r in m.menus[0].rows]
+    assert !rows.contains("Scrapbook") && !rows.contains("Music") && rows.contains("Picture")
+}
+
+test "a console that is new moves in at home once, and not after it was taken off" {
+    let m = library(3)
+    m.go(0)
+    m.newcomers()
+    assert m.saved.seen == ["gba"] && m.toast.is_empty()
+    // Somebody arranged the home screen, and then the first 3DS game came along.
+    m.act(.Add(.Clock))
+    m.platforms.push(bloody.catalogue.Platform { id: "n3ds", name: "Nintendo 3DS", color: 0, libretro: "", ignore: [], folders: [], players: [] })
+    m.games.push(bloody.library.Game { key: "n3ds/Sun.cci", path: "/r/n3ds/Sun.cci", file: "Sun.cci", title: "Sun", platform: 1, art: "" })
+    m.refresh()
+    m.newcomers()
+    assert m.toast == "New at home: Nintendo 3DS" && m.board().0.any { i => i.kind == .Console("n3ds") }
+    for b in 0..m.saved.boards.len() { m.saved.boards[b].items.retain { i => i.kind != .Console("n3ds") } }
+    m.toast = ""
+    m.newcomers()
+    assert m.toast.is_empty() && !(m.board().0.any { i => i.kind == .Console("n3ds") })
 }

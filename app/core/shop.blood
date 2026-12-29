@@ -1,0 +1,318 @@
+/// The theme shop: what people made for Cocoon and share through its public list. Everything goes into this app's own folder.
+namespace bloody.shop
+
+/// A theme on the shelf.
+pub struct Ware {
+    pub id: str, pub name: str, pub author: str, pub about: str = "", pub downloads: u64 = 0, pub likes: u64 = 0
+    /// The day it came out, as 2026-03-27.
+    pub added: str = ""
+    /// What it brings along: "wallpapers", "sounds" and so on.
+    pub parts: Vec<str> = []
+    /// Its colours: the background from top to bottom, a card, words, and the accent from top to bottom.
+    pub colours: Vec<u32> = []
+    pub dark: bool = true
+}
+
+@derive(Copy, Eq) pub enum Shelf { Loved, New, Yours }
+pub const SHELVES: [str; 3] = ["Loved", "New", "Yours"]
+
+@derive(Copy, Eq) pub enum State { Closed, Loading, Open, Failed }
+
+pub struct Shop {
+    pub all: Vec<Ware> = []
+    pub state: State = .Closed
+    pub shelf: Shelf = .Loved
+    /// The words looked for, or empty.
+    pub find: str = ""
+    /// What is on show, as positions in `all`.
+    pub list: Vec<u64> = []
+    pub sel: u64 = 0
+    pub top: u64 = 0
+    /// The theme on its way, how far it is in hundredths, and what comes now.
+    pub getting: str = ""
+    pub part: u64 = 0
+    pub what: str = ""
+}
+
+@derive(Eq) pub enum Do { Main, Options, Get { id: str, sure: bool }, Stop, Wear(str), SureDrop(str), Drop(str), Find, By(str), Again }
+
+pub const ACROSS: u64 = 3
+pub const DOWN: u64 = 2
+
+pub fn open(mut m: bloody.model.Model) {
+    m.menus.clear()
+    m.pod = .Shop
+    m.wants.push(.Dress)
+    if !(m.shop.state is .Open) { fetch(mut m) } else { arrange(mut m) }
+}
+
+priv fn fetch(mut m: bloody.model.Model) {
+    m.shop.state = .Loading
+    m.order("shelves", [])
+}
+
+/// Whether a theme is on this device already, from here or from Cocoon.
+pub fn have(m: bloody.model.Model, id: str) -> bool {
+    for t in m.themes { if t.id == id { return true } }
+    false
+}
+
+/// The theme that is worn, if it is one of these.
+pub fn worn(m: bloody.model.Model, id: str) -> bool { m.themes[m.theme()].id == id }
+
+/// Lists what the shelf holds, and stays at the same theme if it is still there.
+pub fn arrange(mut m: bloody.model.Model) {
+    let held = if current(m) is .Some(w) { w.id.clone() } else { "" }
+    let want = std.text.lower(m.shop.find)
+    let all = m.shop.all
+    let list: Vec<u64> = []
+    for i in 0..all.len() {
+        if m.shop.shelf is .Yours && want.is_empty() && !have(m, all[i].id) { continue }
+        if want.is_empty() || std.text.lower(all[i].name).contains(want) || std.text.lower(all[i].author).contains(want) { list.push(i) }
+    }
+    if m.shop.shelf is .New && want.is_empty() { list.sort_by { a, b => if all[a].added == all[b].added { a.cmp(b) } else { all[b].added.cmp(all[a].added) } } }
+        else { list.sort_by { a, b => if all[a].downloads == all[b].downloads { a.cmp(b) } else { all[b].downloads.cmp(all[a].downloads) } } }
+    m.shop.list = move list
+    m.shop.sel = 0
+    for i in 0..m.shop.list.len() { if m.shop.all[m.shop.list[i]].id == held { m.shop.sel = i } }
+    settle(mut m)
+}
+
+pub fn settle(mut m: bloody.model.Model) {
+    let line = m.shop.sel / ACROSS
+    if line < m.shop.top { m.shop.top = line } else if line >= m.shop.top + DOWN { m.shop.top = line + 1 - DOWN }
+    let rows = (m.shop.list.len() + ACROSS - 1) / ACROSS
+    if m.shop.top + DOWN > rows { m.shop.top = if rows > DOWN { rows - DOWN } else { 0 } }
+}
+
+pub fn current(m: bloody.model.Model) -> Option<Ware> {
+    if m.shop.sel >= m.shop.list.len() || m.shop.list[m.shop.sel] >= m.shop.all.len() { return .None }
+    .Some(m.shop.all[m.shop.list[m.shop.sel]].clone())
+}
+
+pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
+    let n = m.shop.list.len()
+    let at = m.shop.sel
+    match b {
+        .Left => if at > 0 { m.shop.sel = at - 1 }
+        .Right => if at + 1 < n { m.shop.sel = at + 1 }
+        .Up => if at >= ACROSS { m.shop.sel = at - ACROSS }
+        .Down => if at + ACROSS < n { m.shop.sel = at + ACROSS } else if n > 0 && at / ACROSS < (n - 1) / ACROSS { m.shop.sel = n - 1 }
+        .Prev => browse(mut m, [Shelf.Yours, .Loved, .New][m.shop.shelf.place()])
+        .Next => browse(mut m, [Shelf.New, .Yours, .Loved][m.shop.shelf.place()])
+        .Accept => act(mut m, if m.shop.state is .Failed { .Again } else { .Main })
+        .Arrange | .Info => act(mut m, .Find)
+        .Mark | .Menu => act(mut m, .Options)
+        // First out of the search, then out of the shop.
+        .Back => if m.shop.find.is_empty() { m.leave() } else { m.shop.find = ""; arrange(mut m) }
+    }
+    settle(mut m)
+}
+
+pub fn Shelf.place(s: Shelf) -> u64 { match s { .Loved => 0, .New => 1, .Yours => 2 } }
+
+pub fn browse(mut m: bloody.model.Model, to: Shelf) {
+    m.shop.shelf = to
+    m.shop.find = ""
+    m.shop.list = []
+    m.shop.top = 0
+    arrange(mut m)
+}
+
+pub fn touch(mut m: bloody.model.Model, at: u64) {
+    if at >= m.shop.list.len() { return }
+    if at == m.shop.sel { act(mut m, .Main) } else { m.shop.sel = at }
+}
+
+pub fn act(mut m: bloody.model.Model, d: Do) {
+    match d {
+        .Main => {
+            let .Some(w) = current(m) else { return }
+            if have(m, w.id) { act(mut m, .Wear(w.id)) } else { act(mut m, .Get { id: w.id, sure: false }) }
+        }
+        .Get { id, sure } => {
+            m.menus.clear()
+            if m.shop.getting == id { return }
+            if !m.shop.getting.is_empty() { m.toast = "One at a time. ${m.shop.part}% of the last one is here"; return }
+            m.shop.getting = id.clone()
+            m.shop.part = 0
+            m.shop.what = "Seeing what comes with it"
+            m.order("get", [("id", id.clone()), ("sure", if sure { "true" } else { "false" })])
+        }
+        .Stop => { m.menus.clear(); m.order("stop", []) }
+        .Wear(id) => {
+            m.menus.clear()
+            if worn(m, id) { m.toast = "You're wearing it"; return }
+            m.saved.theme = id.clone()
+            // The theme's own colour, not the one picked for the last one.
+            m.saved.accent = ""
+            m.dirty = true
+            m.toast = "Suits you!"
+        }
+        .SureDrop(id) => m.show_menu("Take ${name_of(m, id)} off this device?", [bloody.model.row("Keep it", "", .Done), bloody.model.row("Take it off", "The shop still has it", .Shop(.Drop(id.clone())))])
+        .Drop(id) => {
+            m.menus.clear()
+            if worn(m, id) { m.saved.theme = ""; m.dirty = true }
+            m.wants.push(.Undress(id.clone()))
+        }
+        .Find => m.write("Name of a theme or its maker", "shop", "")
+        .By(who) => { m.menus.clear(); m.shop.find = who.clone(); m.shop.sel = 0; arrange(mut m) }
+        .Again => { m.menus.clear(); fetch(mut m) }
+        .Options => options(mut m)
+    }
+}
+
+pub fn name_of(m: bloody.model.Model, id: str) -> str {
+    for w in m.shop.all { if w.id == id { return w.name.clone() } }
+    for t in m.themes { if t.id == id { return t.name.clone() } }
+    "the theme"
+}
+
+priv fn options(mut m: bloody.model.Model) {
+    let rows: Vec<bloody.model.Row> = []
+    let title = "Theme shop"
+    if current(m) is .Some(w) {
+        title = w.name.clone()
+        if m.shop.getting == w.id { rows.push(bloody.model.row("Stop downloading", "${m.shop.part}%", .Shop(.Stop))) }
+        else if have(m, w.id) { rows.push(bloody.model.row("Wear it", if worn(m, w.id) { "On now" } else { "" }, .Shop(.Wear(w.id.clone())))) }
+        else { rows.push(bloody.model.row("Get it", "", .Shop(.Get { id: w.id.clone(), sure: false }))) }
+        if !w.author.is_empty() { rows.push(bloody.model.row("More by ${w.author}", "", .Shop(.By(w.author.clone())))) }
+        for t in m.themes { if t.id == w.id && t.ours { rows.push(bloody.model.row("Take it off this device", "", .Shop(.SureDrop(w.id.clone())))); break } }
+    }
+    rows.push(bloody.model.row("Search the shop", m.shop.find, .Shop(.Find)))
+    if !m.saved.theme.is_empty() { rows.push(bloody.model.row("Back to the plain look", "Light or dark", .Shop(.Wear("")))) }
+    rows.push(bloody.model.row("Accent colour", if m.saved.accent.is_empty() { "From the theme" } else { m.saved.accent }, .Accents))
+    m.show_menu(title, move rows)
+}
+
+/// The shelves arrived, or they didn't.
+pub fn stock(mut m: bloody.model.Model, n: cocoon.node.Node) {
+    if bloody.catalogue.text(n, "failed") == "True" { m.shop.state = .Failed; return }
+    m.shop.all = []
+    for x in n.items_at("themes") {
+        let id = bloody.catalogue.text(x, "id")
+        let name = std.text.show(bloody.catalogue.text(x, "name").trim())
+        if !safe(id) || name.is_empty() { continue }
+        let mode = std.text.lower(bloody.catalogue.text(x, "mode"))
+        let is_dark = mode != "light"
+        let none = cocoon.node.Node.Null
+        let c = x.find("colours") ?? none
+        let back = bloody.theme.colour(c, "background_gradient_start", if is_dark { 0x3C3C40 } else { 0xF0F0F5 })
+        let accent = bloody.theme.colour(c, "accent_gradient_start", 0x7CDB8A)
+        m.shop.all.push(Ware { id, name, author: std.text.show(bloody.catalogue.text(x, "author").trim()), about: plain(bloody.catalogue.text(x, "about"))
+            downloads: number(x, "downloads"), likes: number(x, "likes"), added: bloody.catalogue.text(x, "added"), parts: x.names_at("parts")
+            colours: [back, bloody.theme.colour(c, "background_gradient_end", back), bloody.theme.colour(c, "card_gradient_start", if is_dark { 0x2A2A2E } else { 0xFCFCFE })
+                bloody.theme.colour(c, "text_primary", if is_dark { 0xF6F6F8 } else { 0x24242A }), accent, bloody.theme.colour(c, "accent_gradient_end", bloody.theme.mix(accent, 0, 48))]
+            dark: is_dark })
+    }
+    m.shop.state = if m.shop.all.is_empty() { .Failed } else { .Open }
+    arrange(mut m)
+}
+
+/// News about the theme on its way.
+pub fn news(mut m: bloody.model.Model, n: cocoon.node.Node) {
+    let id = bloody.catalogue.text(n, "id")
+    if id != m.shop.getting { return }
+    match bloody.catalogue.text(n, "state") {
+        "part" => { m.shop.part = std.num.min<u64>(number(n, "part"), 100); m.shop.what = bloody.catalogue.text(n, "what") }
+        "ask" => {
+            m.shop.getting = ""
+            // Somewhere else by now, nobody wants to be asked.
+            if m.pod is .Shop && m.keys is .None {
+                m.menus.clear()
+                m.show_menu("That one is big. Get it?", [bloody.model.row("Get it", "${number(n, "size")} MB", .Shop(.Get { id: id.clone(), sure: true })), bloody.model.row("Not now", "", .Done)])
+            }
+        }
+        "done" => { m.shop.getting = ""; m.wants.push(.Dress); m.toast = "${name_of(m, id)} is here. ${m.letter(.Accept)} puts it on" }
+        "stopped" => { m.shop.getting = ""; m.toast = "Stopped. Nothing was left behind" }
+        _ => { m.shop.getting = ""; m.toast = "Couldn't get it: ${bloody.catalogue.text(n, "why")}" }
+    }
+}
+
+/// Only names that are safe as a folder.
+pub fn safe(id: str) -> bool {
+    if id.is_empty() || id.len() > 100 { return false }
+    for c in std.bytes.of_str(id) { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') { return false } }
+    true
+}
+
+priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
+
+/// One line without the marks people write their descriptions with.
+priv fn plain(s: str) -> str {
+    let out = ""
+    let gap = false
+    let space = std.text.Char(32)
+    for c in s.chars() {
+        // Spaces and line ends become one space; # * _ ` go.
+        if c == 32 || c == 10 || c == 13 || c == 9 { gap = !out.is_empty(); continue }
+        if c == 35 || c == 42 || c == 95 || c == 96 { continue }
+        if gap { std.text.push_char(mut out, space); gap = false }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+/// 36714 as "36,714".
+pub fn many(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let r = n % 1000
+    "${many(n / 1000)},${if r < 10 { "00" } else if r < 100 { "0" } else { "" }}$r"
+}
+
+priv fn stocked() -> bloody.model.Model {
+    let m = bloody.model.Model { granted: true, ready: true, scanned: true, now: 100000 }
+    open(mut m)
+    let src = "{\"themes\":[{\"id\":\"a-1\",\"name\":\"Aqua \",\"author\":\"Ann\",\"about\":\"## Blue\\r\\n\\r\\n**wet**\",\"downloads\":5,\"added\":\"2026-02-01\",\"mode\":\"OLED\",\"parts\":[\"sounds\"],\"colours\":{\"accent_gradient_start\":\"#112233\"}},{\"id\":\"b-2\",\"name\":\"Bark\",\"author\":\"Bo\",\"downloads\":9,\"added\":\"2026-01-01\",\"mode\":\"light\"},{\"id\":\"../x\",\"name\":\"Bad\"},{\"id\":\"c-3\",\"name\":\"Coral\",\"author\":\"Ann\",\"downloads\":1,\"added\":\"2026-03-01\"}]}"
+    stock(mut m, cocoon.node.from_json(std.bytes.of_str(src)) catch { _ => .Null })
+    m.wants.clear()
+    m.out.clear()
+    m
+}
+
+test "shelves are sorted, searched and read safely" {
+    let m = stocked()
+    assert m.shop.all.len() == 3 && m.shop.all[0].about == "Blue wet" && m.shop.all[0].name == "Aqua" && m.shop.all[0].colours[4] == 0x112233 && !m.shop.all[1].dark
+    assert [m.shop.all[i].id.clone() for i in m.shop.list] == ["b-2", "a-1", "c-3"]
+    m.press(.Next)
+    assert [m.shop.all[i].id.clone() for i in m.shop.list] == ["c-3", "a-1", "b-2"]
+    m.press(.Next)
+    assert m.shop.shelf is .Yours && m.shop.list.is_empty()
+    m.press(.Next)
+    m.press(.Arrange)
+    assert m.keys is .Some(_)
+    m.typed("shop", "ann")
+    assert m.pod is .Shop && m.shop.list.len() == 2
+    m.press(.Back)
+    assert m.shop.find.is_empty() && m.shop.list.len() == 3 && m.pod is .Shop
+    assert many(36714) == "36,714" && many(1002003) == "1,002,003" && many(7) == "7"
+}
+
+priv fn say(mut m: bloody.model.Model, s: str) { news(mut m, cocoon.node.from_json(std.bytes.of_str(s)) catch { _ => .Null }) }
+
+test "gets a theme, asks first when it is big, and wears it" {
+    let m = stocked()
+    m.press(.Accept)
+    assert m.shop.getting == "b-2" && m.out.len() == 1
+    m.press(.Right)
+    m.press(.Accept)
+    assert m.shop.getting == "b-2" && m.toast.starts_with("One at a time")
+    say(mut m, "{\"id\":\"b-2\",\"state\":\"ask\",\"size\":84}")
+    assert m.menus.len() == 1 && m.shop.getting.is_empty()
+    m.press(.Accept)
+    assert m.shop.getting == "b-2" && m.menus.is_empty()
+    say(mut m, "{\"id\":\"b-2\",\"state\":\"part\",\"part\":40,\"what\":\"Icons\"}")
+    assert m.shop.part == 40
+    say(mut m, "{\"id\":\"b-2\",\"state\":\"done\"}")
+    assert m.shop.getting.is_empty() && m.wants.len() == 1
+    let t = bloody.theme.dark()
+    t.name = "Bark"
+    t.id = "b-2"
+    t.ours = true
+    m.themes.push(t)
+    m.press(.Left)
+    m.press(.Accept)
+    assert m.saved.theme == "b-2" && worn(m, "b-2") && m.theme_name() == "Bark"
+    m.act(.Shop(.Drop("b-2")))
+    assert m.saved.theme.is_empty()
+}

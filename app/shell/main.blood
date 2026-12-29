@@ -35,6 +35,12 @@ const WIDGET: i32 = 17
 const SIDE: i32 = 18
 const SAID: i32 = 19
 const REST: i32 = 20
+const DIALS: i32 = 21
+const TUNE: i32 = 22
+const SHELVES: i32 = 23
+const NEWS: i32 = 24
+const FILM: i32 = 25
+
 
 /// Pictures kept on the GPU. The host holds 16 MiB in all.
 const PICTURES: u64 = 160
@@ -61,6 +67,8 @@ struct Live {
     tune: str = "\n"
     /// Where the Activity was last told the library is.
     place: str = ""
+    /// The video the Activity was last told to play, and where.
+    reel: str = ""
     /// What the second screen was last sent, or the path of the description it has.
     shown: std.bytes.Bytes = std.bytes.Bytes.new()
     described: str = ""
@@ -117,11 +125,14 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, sti
         live.settle()
         if kind == ui.engine.EV_TICK {
             live.frame += 1
+            if live.app.m.fresh && live.app.m.ready { live.app.m.newcomers() }
             // Time stands still while nobody can see this, so that nothing jumps when it is back.
             if live.app.awake && now_ns > live.then { live.app.ms += std.num.min<u64>((now_ns - live.then) / 1000000, 100) }
             // The rest of a millisecond counts towards the next frame.
             live.then = now_ns - if live.app.awake && now_ns > live.then { (now_ns - live.then) % 1000000 } else { 0 }
             live.describe()
+            live.film()
+            if live.app.awake && (if live.app.second { live.app.side.spins } else { live.app.m.quick.tune.playing }) { live.app.turn = (live.app.turn + 1.9) % 360.0 }
             live.pictures(handle)
             live.surface.frame(live.app, handle)
             // What was drawn small or turned away for its entrance now comes in. And there is always something moving.
@@ -156,6 +167,33 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
                 l.asked.clear()
                 l.app.m.refresh()
                 l.app.m.resumed()
+                l.app.m.fresh = true
+                bloody.snaps.found(mut l.app.m, bloody.snaps.find())
+            }
+            .Snaps => { l.asked.clear(); bloody.snaps.found(mut l.app.m, bloody.snaps.find()) }
+            .Toss(path) => {
+                // Only what the scrapbook itself lists.
+                if !(l.app.m.snaps.all.any { s => s.path == path }) { continue }
+                let done = true
+                std.sys.Fs.remove(path) catch { _ => done = false }
+                if done { bloody.snaps.gone(mut l.app.m, path); l.app.m.order("scanned", [("path", path)]) } else { l.app.m.toast = "Android wouldn't let go of it" }
+            }
+            .Film { game, from } => {
+                let g = l.app.m.games[game]
+                let dot = bloody.catalogue.seek_last(from, ".") ?? 0
+                l.app.m.toast = "Handing it to ${g.title}"
+                l.app.m.order("copy", [("from", from.clone()), ("to", "${bloody.details.films_of(l.app.m.saved.root, g.path)}/${bloody.library.trunk(g.file)}${std.text.lower(std.text.show(from[dot..]))}"), ("of", g.title.clone())])
+            }
+            .Dress => { l.asked.clear(); l.themes(); bloody.shop.arrange(mut l.app.m) }
+            .Undress(id) => {
+                if !bloody.shop.safe(id) { continue }
+                let name = bloody.shop.name_of(l.app.m, id)
+                std.sys.Fs.remove_tree("${bloody.theme.SILK}/themes/$id") catch { _ => {} }
+                l.themes()
+                bloody.shop.arrange(mut l.app.m)
+                l.app.m.toast = "$name is back in the shop"
+                // Icons and sounds that no other theme uses go too.
+                l.app.m.order("sweep", [])
             }
             .Browse(path) => {
                 let dirs: Vec<str> = []
@@ -166,7 +204,7 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
                 l.app.m.browsed(path, dirs)
             }
             .Details(game) => {
-                let d = bloody.details.load(l.app.m.saved.root, l.app.m.games[game].path)
+                let d = bloody.details.load(l.app.m.saved.root, l.app.m.games[game].path, l.app.m.platforms[l.app.m.games[game].platform].id)
                 if l.app.m.info is .Some(i) {
                     let next = bloody.model.Info { game: i.game, tab: i.tab, at: i.at, details: move d }
                     l.app.m.info = .Some(next)
@@ -181,7 +219,7 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
             .Themes => {
                 l.themes()
                 let rows: Vec<bloody.model.Row> = [bloody.model.Row { label: "Match the device", note: "", act: .Theme("") }]
-                for t in l.app.m.themes { rows.push(bloody.model.Row { label: t.name.clone(), note: "", act: .Theme(t.name.clone()) }) }
+                for t in l.app.m.themes { rows.push(bloody.model.Row { label: t.name.clone(), note: "", act: .Theme(t.key()) }) }
                 l.app.m.show_menu("Theme", move rows)
             }
             .Catalogue => l.app.m.platforms = bloody.catalogue.read(read("${l.home}/catalogue.json"))
@@ -252,9 +290,11 @@ priv fn Live.themes(mut l: Live) needs { std.sys.Fs } {
         if !e.name.ends_with(".json") { continue }
         if bloody.theme.read(read("$THEMES/${e.name}"), THEMES) is .Some(t) { l.app.m.themes.push(t) }
     }
-    for e in std.sys.Fs.list("${bloody.theme.COCOON}/themes") catch { _ => [] } {
-        let dir = "${bloody.theme.COCOON}/themes/${e.name}"
-        if bloody.theme.read_cocoon(read("$dir/theme.json"), dir) is .Some(t) { l.app.m.themes.push(t) }
+    for home in [bloody.theme.COCOON, bloody.theme.SILK] {
+        for e in std.sys.Fs.list("$home/themes") catch { _ => [] } {
+            if (l.app.m.themes.any { t => t.id == e.name }) { continue }
+            if bloody.theme.read_cocoon(read("$home/themes/${e.name}/theme.json"), home, e.name) is .Some(t) { l.app.m.themes.push(t) }
+        }
     }
 }
 
@@ -262,7 +302,25 @@ priv fn Live.themes(mut l: Live) needs { std.sys.Fs } {
 priv fn Live.describe(mut l: Live) needs { std.sys.Fs } {
     if !l.app.second || l.app.side.path == l.described { return }
     l.described = l.app.side.path.clone()
-    l.app.about = bloody.details.load(l.app.side.root, l.described)
+    l.app.about = bloody.details.load(l.app.side.root, l.described, l.app.side.console)
+}
+
+/// Has the Activity play, move or end the video.
+priv fn Live.film(mut l: Live) needs { Java } {
+    if !l.app.second { return }
+    let list: Vec<cocoon.node.Pair> = [pair("do", .Text("film"))]
+    let line = ""
+    if l.app.reel() is .Some(r) {
+        line = "${r.path}\n${r.at.x} ${r.at.y} ${r.at.w} ${r.at.h} ${r.sound} ${r.ready}"
+        list.push(pair("on", .Bool(true)))
+        list.push(pair("path", .Text(r.path.clone())))
+        for n in [("x", r.at.x), ("y", r.at.y), ("w", r.at.w), ("h", r.at.h), ("round", r.at.round)] { list.push(pair(n.0, .Text("${n.1}"))) }
+        list.push(pair("sound", .Bool(r.sound)))
+        list.push(pair("ready", .Bool(r.ready)))
+    } else { list.push(pair("on", .Bool(false))) }
+    if line == l.reel { return }
+    l.reel = line
+    send(.Map(list))
 }
 
 /// Asks for the pictures on screen that aren't loaded.
@@ -281,7 +339,7 @@ priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
             need.push((l.app.about.fanart.clone(), 1440))
             need.push((l.app.about.logo.clone(), 800))
             if x.peek > 0 && !l.app.about.fanart.is_empty() { need.push(("blur:${l.app.about.fanart}", 24)) }
-            if x.peek == 2 { for i in 0..std.num.min<u64>(l.app.about.shots.len(), 2) { need.push((l.app.about.shots[i].clone(), 512)) } }
+            if x.peek == 2 { for p in l.app.tab_shots() { need.push((p.clone(), 640)) } }
         }
         if !x.playing && x.key.is_empty() { need.push((x.theme.top.clone(), 960)) }
         for r in x.recent { need.push((r.art.clone(), PICTURE_PX)) }
@@ -423,19 +481,29 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         let was = l.app.m.granted
         l.app.m.granted = bloody.catalogue.text(n, "granted") == "True"
         if code == START { l.start(bloody.catalogue.text(n, "home")); l.app.m.resume = bloody.catalogue.text(n, "place") }
-        if code == BACK_AGAIN { l.ask_apps() }
+        if code == BACK_AGAIN { l.ask_apps(); if l.app.m.scanned { l.app.m.wants.push(.Snaps) } }
         // Android may have closed this app during the game, in which case this is a fresh start.
         let playing = bloody.catalogue.text(n, "playing") == "True"
         if playing { l.app.m.away = bloody.catalogue.text(n, "covers") != "True" }
         if code != STATUS && !playing && l.app.m.saved.running is .Some(_) {
             l.app.m.away = false
+            let short = l.app.m.saved.brief(l.app.m.now, number(n, "away"))
             l.app.m.saved.finish(l.app.m.now, number(n, "away"), l.app.m.tz)
             l.app.m.dirty = true
             l.app.m.refresh()
+            if code == BACK_AGAIN && !short.is_empty() { l.app.m.bounced(short) }
         }
         if l.app.m.granted && (code == START || !was) && !l.app.m.saved.root.is_empty() { l.app.m.wants.push(.Scan) }
     }
-    if code == APPS { l.app.m.installed = [x.show() for x in n.items()] }
+    if code == APPS {
+        l.app.m.installed = [bloody.catalogue.text(x, "app") for x in n.items()]
+        l.app.m.asleep = [bloody.catalogue.text(x, "app") for x in n.items() if bloody.catalogue.text(x, "asleep") == "True"]
+    }
+    if code == DIALS { l.app.m.quick.dials = bloody.quick.read_dials(n) }
+    if code == TUNE { l.app.m.quick.tune = bloody.quick.read_tune(n) }
+    if code == SHELVES { bloody.shop.stock(mut l.app.m, n) }
+    if code == NEWS { bloody.shop.news(mut l.app.m, n) }
+    if code == FILM { l.app.film_told(n) }
     if code == TYPED { l.app.m.typed(bloody.catalogue.text(n, "tag"), bloody.catalogue.text(n, "value")) }
     if code == TOLD { l.app.m.toast = bloody.catalogue.text(n, "text") }
     if code == FAILED {

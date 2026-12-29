@@ -1,33 +1,61 @@
 /// Reads a game's description from the gamelist.xml that ES-DE, Batocera and most scrapers write.
 namespace bloody.details
 
-pub fn load(root: str, path: str) -> bloody.model.Details needs { std.sys.Fs } {
-    let none = bloody.model.Details {}
-    if path.len() <= root.len() + 1 { return none }
-    let rest = std.text.show(path[root.len() + 1..])
-    let .Some(at) = bloody.catalogue.seek(rest, "/") else { return none }
-    let dir = std.text.show(rest[..at])
-    let inside = std.text.show(rest[at + 1..])
-    let src = std.sys.Fs.read("$root/$dir/gamelist.xml") catch { _ => [] }
-    let d = find(std.text.from_utf8_lossy(src), inside)
+/// Where ES-DE keeps the lists it writes, in folders named after the console.
+const LISTS: str = "/storage/emulated/0/ES-DE/gamelists"
+
+/// What is known about the game at `path`, which is for `console` but may lie in another one's folder.
+pub fn load(root: str, path: str, console: str) -> bloody.model.Details needs { std.sys.Fs } {
+    if path.len() <= root.len() + 1 { return bloody.model.Details {} }
+    let inside = std.text.show(path[root.len() + 1..])
+    let home = root.clone()
+    if bloody.catalogue.seek(inside, "/") is .Some(at) { home = "$root/${std.text.show(inside[..at])}"; inside = std.text.show(inside[at + 1..]) }
+    let names = bloody.library.shelves(home, console)
+    let lists: Vec<str> = ["$home/gamelist.xml"]
+    let places: Vec<str> = [home.clone()]
+    for n in names { lists.push("$LISTS/$n/gamelist.xml") }
+    for top in [bloody.library.SCRAPED, "${bloody.theme.COCOON}/downloaded_media"] { for n in names { places.push("$top/$n") } }
+    let d = bloody.model.Details {}
+    for l in lists {
+        let src = std.sys.Fs.read(l) catch { _ => [] }
+        if src.is_empty() { continue }
+        d = find(std.text.from_utf8_lossy(src), inside)
+        if !d.about.is_empty() || !d.maker.is_empty() || !d.genre.is_empty() { break }
+    }
     let name = if bloody.catalogue.seek_last(inside, "/") is .Some(cut) { std.text.show(inside[cut + 1..]) } else { inside.clone() }
-    let places = ["$root/$dir", "${bloody.library.SCRAPED}/$dir", "${bloody.theme.COCOON}/downloaded_media/$dir"]
-    d.fanart = picture(places, ["fanart", "fanarts", "hero"], name)
-    d.logo = picture(places, ["marquees", "wheel", "logos", "logo"], name)
+    d.fanart = file(places, ["fanart", "fanarts", "hero"], name, false)
+    d.logo = file(places, ["marquees", "wheel", "logos", "logo"], name, false)
     for kind in ["screenshots", "titlescreens", "screenshot_title", "screenshot_gameplay"] {
-        let shot = picture(places, [kind.clone()], name)
+        let shot = file(places, [kind.clone()], name, false)
         if !shot.is_empty() { d.shots.push(shot) }
     }
     if d.fanart.is_empty() && !d.shots.is_empty() { d.fanart = d.shots[0].clone() }
+    // The list may name a video that isn't called what the game is.
+    let named = if d.video.starts_with("./") { "$home/${std.text.show(d.video[2..])}" } else { d.video.clone() }
+    d.video = if is_film(named) && named.starts_with("/") && (std.sys.Fs.exists(named) catch { _ => false }) { named }
+        else { file(places, ["videos", "video", "videos_normalized", "video_gameplay", "video_trailer", "snap", "trailers", "movies"], name, true) }
     d
 }
 
-/// The first picture named after a game in any of these folders.
-priv fn picture(places: [str], kinds: [str], file: str) -> str needs { std.sys.Fs } {
-    let want = bloody.library.stem(file)
+/// Where the videos of a game's console go.
+pub fn films_of(root: str, path: str) -> str {
+    let inside = std.text.show(path[root.len() + 1..])
+    if bloody.catalogue.seek(inside, "/") is .Some(at) { "$root/${std.text.show(inside[..at])}/videos" } else { "$root/videos" }
+}
+
+/// Whether Android can play a file, going by its name.
+pub fn is_film(name: str) -> bool {
+    let low = std.text.lower(name)
+    for end in [".mp4", ".webm", ".mkv", ".m4v", ".3gp"] { if low.ends_with(end) { return true } }
+    false
+}
+
+/// The first picture, or film, named after a game in any of these folders.
+priv fn file(places: Vec<str>, kinds: Vec<str>, game: str, film: bool) -> str needs { std.sys.Fs } {
+    let want = bloody.library.stem(game)
     for kind in kinds { for at in places {
         for e in std.sys.Fs.list("$at/$kind") catch { _ => [] } {
-            if bloody.library.is_picture(e.name) && bloody.library.stem(e.name) == want { return "$at/$kind/${e.name}" }
+            if (if film { is_film(e.name) } else { bloody.library.is_picture(e.name) }) && bloody.library.stem(e.name) == want { return "$at/$kind/${e.name}" }
         }
     } }
     ""
@@ -45,6 +73,7 @@ pub fn find(xml: str, inside: str) -> bloody.model.Details {
             genre: field(part, "genre")
             released: if date.len() >= 4 { std.text.show(date[..4]) } else { "" }
             players: field(part, "players")
+            video: field(part, "video")
         }
     }
     bloody.model.Details {}
@@ -62,4 +91,20 @@ priv fn field(part: str, tag: str) -> str {
 test "finds a game by its path" {
     let d = find("<gameList><game><path>./a b.gba</path><desc>One &amp; two</desc><releasedate>20010321T000000</releasedate></game><game id=\"2\"><path>./c.gba</path></game></gameList>", "a b.gba")
     assert d.about == "One & two" && d.released == "2001" && d.maker.is_empty()
+}
+
+test "finds what a scraper left under the console's name, and a film" {
+    provide { std.sys.MemFs } {
+        for f in ["/r/Gba/Sun.cci", "/r/Gba/Red.gba", "/r/Gba/clips/intro.mp4", "$LISTS/n3ds/gamelist.xml", "${bloody.library.SCRAPED}/n3ds/videos/sun.MP4", "${bloody.theme.COCOON}/downloaded_media/n3ds/hero/Sun.png"] {
+            let .Some(cut) = bloody.catalogue.seek_last(f, "/") else { continue }
+            std.sys.Fs.make_dir_all(std.text.show(f[..cut])) catch { _ => { assert false; return } }
+            std.sys.Fs.write(f, std.bytes.of_str("<game><path>./Sun.cci</path><desc>Alola</desc></game>")) catch { _ => { assert false; return } }
+        }
+        std.sys.Fs.write("/r/Gba/gamelist.xml", std.bytes.of_str("<game><path>./Red.gba</path><video>./clips/intro.mp4</video></game>")) catch { _ => { assert false; return } }
+        let sun = load("/r", "/r/Gba/Sun.cci", "n3ds")
+        assert sun.about == "Alola" && sun.video.ends_with("n3ds/videos/sun.MP4") && sun.fanart.ends_with("hero/Sun.png")
+        assert load("/r", "/r/Gba/Red.gba", "gba").video == "/r/Gba/clips/intro.mp4"
+        assert films_of("/r", "/r/Gba/deep/Red.gba") == "/r/Gba/videos" && films_of("/r", "/r/Loose.gba") == "/r/videos"
+        assert load("/r", "/r/Loose.gba", "gba").video.is_empty()
+    }
 }

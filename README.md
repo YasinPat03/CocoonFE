@@ -54,11 +54,15 @@ ANDROID_HOME=/path/to/sdk app/shell/build.sh   # makes app/shell/out/bloodycocoo
 
 It is signed with a debug key unless you set `KEYSTORE` and `KEYSTORE_PASS`. It needs Android 9 or later on 64-bit ARM.
 
-BloodyCocoon finds games in one folder per platform and launches them with this repository's players. It has:
+BloodyCocoon finds games in one folder per platform and launches them with this repository's players. Files that can only belong to one console, such as `.cci` or `.gba`, are found in any of those folders. It has:
 
-- **A home screen you arrange yourself,** with games, consoles, folders, pictures, Android widgets, and widgets for the clock, playtime, recent, last played and random games. Each zoom level keeps its own layout.
+- **A home screen you arrange yourself,** with games, consoles, folders, pictures, Android widgets, and widgets for the clock, music, the Scrapbook, playtime, recent, last played and random games. Each zoom level keeps its own layout.
 - **Four library layouts:** pages with a choice of rows, a scrolling grid, a carousel and Cover Flow.
 - **Both screens of a dual-screen handheld.** The library is on the bottom screen. The top one shows the selected game across the whole screen: its picture and logo, or its name in lettering drawn for it. Select turns over its facts, screenshots and playtime while the games stay below. A setting trades the screens. During a game the free screen shows Now playing, and each game can open on either screen.
+- **A Scrapbook** for screenshots and recordings. Each is taped in under the game that was running, and can be loved, captioned, decorated with stickers and shared that way.
+- **Game videos,** on a little telly that pops up on the top screen when you stop at a game. They come from your scraper's `videos` folder or `gamelist.xml`, or from a recording in the Scrapbook. Silent by default.
+- **A Theme shop** with the community's themes from [Silk Pod](https://cocoon-shell.com/themes/). Look around, search, try one on and take it off again.
+- **Quick settings:** Wi-Fi, Bluetooth, Do Not Disturb, volume, brightness and a record player for whatever music app is on.
 - **Stickers.** There is a book of 105 to put on games. Favourites wear a heart, your most played game a crown, and anything you've played for ten hours a trophy.
 - **A buddy** that reacts to what you do. It has 20 faces, each moving the way its artist animated it. It hops when you move, nods off at night when nobody plays, takes the theme's colour, and can be sent away.
 - **Light and dark looks** that follow the device, nine accent colours, themes from a file, and the themes Cocoon has installed on the same device, with their wallpapers, icons, frames, sounds and music.
@@ -73,11 +77,19 @@ BloodyCocoon finds games in one folder per platform and launches them with this 
 | X | On the home screen, picks up what is selected: move it, X again to resize it, A to put it down. Elsewhere, changes the sorting |
 | Y | Options for what is selected, with the sticker book |
 | L1, R1 / L2, R2 | Changes section, as shown on the dock / turns the page |
-| Start / Select | Menu / facts about the game |
+| Start / Select | Menu, with the Scrapbook, Theme shop and Quick settings / facts about the game |
 
-Settings can swap A with B and X with Y, and turn the sounds, the music, the buddy and the moving background off. Everything holds still if Android is set to remove animations.
+Settings can swap A with B and X with Y, and turn the sounds, the music, the buddy, the videos and the moving background off. Everything holds still if Android is set to remove animations.
 
-It does **not** have achievements, scraping from other sites, video, a music player, friends lists, quick toggles or a theme store. It is built for the Retroid Pocket Duo. It opens and runs there, but games have only been launched in an emulator, with stand-ins for the game players.
+It does **not** have achievements, scraping from other sites or friends lists. It is built for the Retroid Pocket Duo and has been checked there, with 3DS games in Azahar. Other consoles have only been launched in an emulator, with stand-ins for the game players.
+
+Some of this needs a permission, and the app asks when you first use it:
+
+- **Do Not Disturb and brightness** each need a switch in Android's settings.
+- **Music** needs notification access, which is how Android lets one app see what another plays. It reads no notifications. For an app that wasn't installed from a store, Android first wants "Allow restricted settings" from the menu on its App info page.
+- **Wi-Fi** can only be switched by Android itself, so its button opens Android's panel. Bluetooth asks you to confirm.
+
+The Theme shop uses the public address that Silk Pod's own site uses, without an account. It sends nothing about you besides what you download. Themes go in `BloodyCocoon/silk`, apart from Cocoon's own, and belong to the people who made them.
 
 To add a theme, put a file like this in `BloodyCocoon/themes` on the device. Every colour is optional:
 
@@ -85,7 +97,7 @@ To add a theme, put a file like this in `BloodyCocoon/themes` on the device. Eve
 { "name": "Sea", "base": "dark", "back": "#0B3A4A", "panel": "#0E4557", "text": "#F7ECEF", "dim": "#9FC0CB", "accent": "#33CCFF", "wallpaper": "sea.png" }
 ```
 
-The Android host code in `app/shell/android/host` and `app/shell/java/org/bloodlang` comes from Blood, under its [MIT licence](app/shell/android/LICENSE-blood). The text font is [Nunito](app/shell/assets/Nunito-OFL.txt), under the SIL Open Font License. The stickers come from [Trazo](https://trazo.akoder.xyz/) and the buddy's faces from [Winkfold](https://winkfold.akoder.xyz/), both under the [MIT licence](app/shell/assets/stickers-MIT.txt); [`stickers/make.py`](app/shell/stickers/make.py) cuts them out, and leaves out the ones that show other people's characters. [`stickers/blots.py`](app/shell/stickers/blots.py) turns the faces and their animations into numbers that the app draws from. The icons and sounds were made for this app by [`icons/make.py`](app/shell/icons/make.py) and [`sounds/make.py`](app/shell/sounds/make.py), and [`Press.java`](app/shell/java/dev/bloodycocoon/Press.java) draws the console tiles, lettering, scenes and the buddy itself. The look is inspired by Cocoon and [iiSU](https://github.com/iisu-network/iiSU). BloodyCocoon has no connection to either, and contains none of their artwork or sounds. Themes installed for Cocoon are only read from the device they are on.
+The Android host code in `app/shell/android/host` and `app/shell/java/org/bloodlang` comes from Blood, under its [MIT licence](app/shell/android/LICENSE-blood). The text font is [Nunito](app/shell/assets/Nunito-OFL.txt), under the SIL Open Font License. The stickers come from [Trazo](https://trazo.akoder.xyz/) and the buddy's faces from [Winkfold](https://winkfold.akoder.xyz/), both under the [MIT licence](app/shell/assets/stickers-MIT.txt); [`stickers/make.py`](app/shell/stickers/make.py) cuts them out, and leaves out the ones that show other people's characters. [`stickers/blots.py`](app/shell/stickers/blots.py) turns the faces and their animations into numbers that the app draws from. The icons and sounds were made for this app by [`icons/make.py`](app/shell/icons/make.py) and [`sounds/make.py`](app/shell/sounds/make.py), and [`Press.java`](app/shell/java/dev/bloodycocoon/Press.java) draws the console tiles, lettering, scenes and the buddy itself. The look is inspired by Cocoon and [iiSU](https://github.com/iisu-network/iiSU). BloodyCocoon has no connection to either, and contains none of their artwork or sounds. Themes installed for Cocoon are only read from the device they are on, and shop themes are downloaded only when you pick them.
 
 ## About
 

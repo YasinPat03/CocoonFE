@@ -59,7 +59,7 @@ public final class MainActivity extends Activity {
 
     private static final int BUTTON = 1, STATUS = 2, PICTURE = 3, TYPED = 4, APPS = 5, BACK_AGAIN = 6, FAILED = 7,
             SWIPE = 8, HOLD = 9, COVER = 10, TOLD = 11, START = 12, PLATFORMS = 13, DRIFT = 14, PICKED = 15, WIDGETS = 16, WIDGET = 17,
-            SAID = 19, REST = 20;
+            SAID = 19, REST = 20, DIALS = 21, TUNE = 22, SHELVES = 23, NEWS = 24;
     static final int FULL = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
             | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
@@ -71,6 +71,9 @@ public final class MainActivity extends Activity {
 
     private final ExecutorService pictures = Executors.newFixedThreadPool(2);
     private final ExecutorService network = Executors.newSingleThreadExecutor();
+    /** Previews of themes, the latest one asked for first. */
+    private final ExecutorService previews = new java.util.concurrent.ThreadPoolExecutor(3, 3, 0, java.util.concurrent.TimeUnit.SECONDS,
+            new java.util.concurrent.LinkedBlockingDeque<Runnable>() { @Override public boolean offer(Runnable r) { return offerFirst(r); } });
     private final Handler main = new Handler(Looper.getMainLooper());
     /** The library, which may be in {@link Beside}'s window. Null until that window exists. */
     private volatile BloodView view;
@@ -79,6 +82,8 @@ public final class MainActivity extends Activity {
     private GestureDetector touch;
     private Widgets widgets;
     private Sounds sounds;
+    private Dials dials;
+    private Tunes tunes;
     private long screenOff, away;
     /** Where the library was, for when its view has to be made again. */
     private volatile String place = "";
@@ -112,7 +117,10 @@ public final class MainActivity extends Activity {
         current = new WeakReference<>(this);
         widgets = new Widgets(this);
         sounds = new Sounds(this);
+        dials = new Dials(this);
+        tunes = new Tunes(this);
         Press.open(getAssets());
+        Shop.open(getCacheDir());
         touch = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
                 if (from != null && Math.abs(to.getX() - from.getX()) > 80 && Math.abs(vx) > Math.abs(vy) * 1.5f) {
@@ -178,7 +186,7 @@ public final class MainActivity extends Activity {
         if (!lower) setContentView(library(this));
         else {
             view = null;
-            setContentView(new Glance(this).view);
+            setContentView(new Glance(this).both);
         }
     }
 
@@ -334,10 +342,12 @@ public final class MainActivity extends Activity {
         super.onStart();
         sounds.heard(true);
         widgets.start();
+        tunes.start();
     }
 
     @Override protected void onStop() {
         widgets.stop();
+        tunes.stop();
         // Leaving for something other than a game, or for sleep, gives the other screen back.
         Beside there = Beside.current.get();
         if (there != null && playing == NOWHERE && !asking && getSystemService(PowerManager.class).isInteractive()) there.finish();
@@ -362,6 +372,9 @@ public final class MainActivity extends Activity {
         getSystemService(DisplayManager.class).unregisterDisplayListener(displays);
         main.removeCallbacksAndMessages(null);
         sounds.close();
+        dials.watch(false);
+        Shop.stop();
+        previews.shutdownNow();
         if (current.get() == this && Beside.current.get() != null) Beside.current.get().finish();
         pictures.shutdownNow();
         network.shutdownNow();
@@ -380,6 +393,8 @@ public final class MainActivity extends Activity {
         // Waking up beside a game on the other screen isn't coming back from it.
         status(playing == OTHER ? STATUS : BACK_AGAIN);
         showing = true;
+        dials.send();
+        tunes.listen();
         seat();
         drift();
     }
@@ -591,7 +606,7 @@ public final class MainActivity extends Activity {
         try {
             JSONObject c = new JSONObject(new String(data, StandardCharsets.UTF_8));
             switch (c.getString("do")) {
-                case "picture": a.pictures.execute(() -> a.picture(c.optString("path"), c.optInt("size", 256), c.optBoolean("second"))); break;
+                case "picture": (c.optString("path").startsWith("shop:") ? a.previews : a.pictures).execute(() -> a.picture(c.optString("path"), c.optInt("size", 256), c.optBoolean("second"))); break;
                 case "side": {
                     Glance.latest = data;
                     Glance there = Glance.current.get();
@@ -602,6 +617,22 @@ public final class MainActivity extends Activity {
                     if (c.optString("what").equals("library")) a.runOnUiThread(a::library); else a.post(SAID, c);
                     break;
                 }
+                case "film": a.runOnUiThread(() -> {
+                    Glance there = Glance.current.get();
+                    if (there == null) return;
+                    there.film.show(c);
+                    a.loud = c.optBoolean("on") && c.optBoolean("sound");
+                    a.sounds.yield_(a.loud || a.hushed);
+                }); break;
+                case "dials": a.runOnUiThread(() -> a.dials.watch(c.optString("on").equals("true"))); break;
+                case "dial": a.runOnUiThread(() -> a.dials.turn(c.optString("what"), c.optInt("to"))); break;
+                case "shelves": a.network.execute(() -> Shop.shelves(a)); break;
+                case "get": a.network.execute(() -> Shop.get(a, c.optString("id"), c.optString("sure").equals("true"))); break;
+                case "stop": Shop.stop(); break;
+                case "sweep": a.network.execute(Shop::sweep); break;
+                case "share": a.pictures.execute(() -> a.share(c)); break;
+                case "copy": a.pictures.execute(() -> a.copy(c)); break;
+                case "scanned": android.media.MediaScannerConnection.scanFile(a, new String[] { c.optString("path") }, null, null); break;
                 case "sound": a.sounds.play(c.optString("name")); break;
                 case "tune": a.pictures.execute(() -> a.sounds.wear(c.optString("sounds"), c.optString("music"))); break;
                 case "place": a.place = c.optString("at"); a.busy = c.optBoolean("busy"); break;
@@ -626,6 +657,50 @@ public final class MainActivity extends Activity {
         catch (java.util.concurrent.RejectedExecutionException e) { /* The Activity is closing. */ }
     }
 
+    private boolean loud, hushed;
+
+    /** Another app started or stopped playing music, so the theme's own steps back. */
+    void hush(boolean yes) { hushed = yes; sounds.yield_(loud || hushed); }
+
+    Tunes tunes() { return tunes; }
+    void listen() { tunes.listen(); }
+    void aside(Runnable r) { try { pictures.execute(r); } catch (java.util.concurrent.RejectedExecutionException e) { /* The Activity is closing. */ } }
+    void dials(JSONObject o) { post(DIALS, o); }
+    void tune(JSONObject o) { post(TUNE, o); }
+    void shelves(JSONObject o) { post(SHELVES, o); }
+
+    void news(String id, String state, int part, String what, long size) {
+        post(NEWS, put(put(put(put(put(put(new JSONObject(), "id", id), "state", state), "part", part), "what", what), "why", what), "size", size));
+    }
+
+    /** Opens an Android screen that comes back here. */
+    void away(Intent i) {
+        asking = true;
+        startActivityForResult(i, 0);
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] what, int[] answers) {
+        super.onRequestPermissionsResult(request, what, answers);
+        if (request == Dials.BLUETOOTH) dials.blueAnswered(answers.length > 0 && answers[0] == PackageManager.PERMISSION_GRANTED);
+    }
+
+    private void share(JSONObject c) {
+        try {
+            Intent i = Share.of(this, c);
+            runOnUiThread(() -> away(i));
+        } catch (java.io.IOException | OutOfMemoryError e) { tell(TOLD, "Couldn't wrap that picture up"); }
+    }
+
+    /** Gives a game its recording. Copies in pieces, since recordings are large. */
+    private void copy(JSONObject c) {
+        File from = new File(c.optString("from")), to = new File(c.optString("to")), dir = to.getParentFile();
+        try (InputStream in = new java.io.FileInputStream(from)) {
+            if (dir == null || !dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("folder");
+            save(in, to);
+            tell(TOLD, c.optString("of") + " has a video now");
+        } catch (java.io.IOException e) { tell(TOLD, "Couldn't copy the recording"); }
+    }
+
     void cover(String key, String path) { post(COVER, put(put(new JSONObject(), "key", key), "path", path)); }
     void told(String text) { tell(TOLD, text); }
     void newPlatforms() { send(PLATFORMS, null); tell(TOLD, "Platforms updated"); }
@@ -638,13 +713,17 @@ public final class MainActivity extends Activity {
         if (there != null) there.send(PICTURE, data);
     }
 
+    /** Which of these apps are there, the newest first, and whether each was ever opened. */
     private void apps(JSONArray list) {
-        JSONArray found = new JSONArray();
+        List<android.content.pm.PackageInfo> there = new ArrayList<>();
         for (int i = 0; i < list.length(); i++) {
-            try {
-                getPackageManager().getPackageInfo(list.optString(i), 0);
-                found.put(list.optString(i));
-            } catch (PackageManager.NameNotFoundException e) { /* Not installed. */ }
+            try { there.add(getPackageManager().getPackageInfo(list.optString(i), 0)); }
+            catch (PackageManager.NameNotFoundException e) { /* Not installed. */ }
+        }
+        there.sort((a, b) -> Long.compare(b.firstInstallTime, a.firstInstallTime));
+        JSONArray found = new JSONArray();
+        for (android.content.pm.PackageInfo p : there) {
+            found.put(put(put(new JSONObject(), "app", p.packageName), "asleep", (p.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_STOPPED) != 0));
         }
         post(APPS, found);
     }

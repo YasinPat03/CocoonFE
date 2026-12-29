@@ -1,7 +1,7 @@
 /// The home screen: games, consoles, folders and widgets of any size on pages of cells.
 namespace bloody.board
 
-@derive(Eq) pub enum Kind { Game(str), Folder(str), Console(str), Clock, Recent, Last, Week, Random, Picture(str), App(u64) }
+@derive(Eq) pub enum Kind { Game(str), Folder(str), Console(str), Clock, Recent, Last, Week, Random, Picture(str), App(u64), Snaps, Tune }
 
 /// A place in cells.
 @derive(Copy, Eq) pub struct Spot { pub page: u64, pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
@@ -18,6 +18,7 @@ pub fn Kind.word(k: Kind) -> str {
     match k {
         .Game(key) => "game:$key", .Folder(name) => "folder:$name", .Console(id) => "console:$id", .Clock => "clock", .Recent => "recent", .Last => "last"
         .Week => "week", .Random => "random", .Picture(path) => "picture:$path", .App(id) => "app:$id"
+        .Snaps => "snaps", .Tune => "tune"
     }
 }
 
@@ -36,6 +37,7 @@ pub fn kind_of(word: str) -> Option<Kind> {
     }
     match word {
         "clock" => .Some(.Clock), "recent" => .Some(.Recent), "last" => .Some(.Last), "week" => .Some(.Week), "random" => .Some(.Random)
+        "snaps" => .Some(.Snaps), "tune" => .Some(.Tune)
         _ => .None
     }
 }
@@ -57,6 +59,7 @@ pub fn starting_low(consoles: Vec<str>, cols: u64) -> Vec<Item> {
     let row_ = (n + cols - 1) / cols
     if row_ % 3 == 2 { row_ += 1 }
     out.push(Item { kind: .Week, at: Spot { page: row_ / 3, x: 0, y: row_ % 3, w: 2, h: 2 } })
+    if cols >= 4 { out.push(Item { kind: .Snaps, at: Spot { page: row_ / 3, x: 2, y: row_ % 3, w: 2, h: 2 } }) }
     out
 }
 

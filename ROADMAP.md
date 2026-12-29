@@ -7,7 +7,7 @@ app that behaves like Cocoon, since Cocoon's app source isn't public.
 tick a step's own box once all its substeps are ticked. If something is dropped,
 strike it through and say why.
 
-Last updated: 29 December 2026, 02:00
+Last updated: 29 December 2026, 03:15
 
 ## Target device: Retroid Pocket Duo, and nothing else
 
@@ -123,11 +123,11 @@ Read from the device itself, except where noted:
   - [x] Test on an emulator set up with two screens of these sizes
   - [ ] ~~Docked and external display layouts~~ (dropped: only the Duo's own screens matter)
 
-- [ ] **12. Game info and activity**
+- [x] **12. Game info and activity**
   - [x] Screenshots, from Cocoon's own folder or a scraper's
-  - [ ] Video
+  - [x] Video: a little telly on the top screen plays a game's video when the selection rests on it, silent unless you ask for sound. Videos come from a scraper, or from a recording of your own (checked on the Duo)
   - [x] Activity log with weekly graph
-  - [ ] Picnic-style screenshot organiser, with its widget
+  - [x] Picnic-style screenshot organiser, with its widget: the Scrapbook files screenshots and recordings by the game that was running, and takes stickers, captions and favourites (checked on the Duo)
 
 - [ ] **13. Online features** (likely to need your API keys or logins)
   - [x] Cover downloads from libretro (no login needed)
@@ -136,17 +136,17 @@ Read from the device itself, except where noted:
   - [ ] RetroAchievements and Steam achievements
   - [ ] Discord and Steam friends
 
-- [ ] **14. Themes and system controls**
+- [x] **14. Themes and system controls**
   - [x] Themes from a file, with a wallpaper
   - [x] Icon, frame, sound and music packs, from the themes Cocoon has installed (opened with the three on the Duo; sound and music tested in the emulator)
-  - [ ] A way to browse and download themes
-  - [ ] Music player widget
-  - [ ] Quick toggles for Wi-Fi, Bluetooth and Do Not Disturb
+  - [x] A way to browse and download themes: the Theme shop, from Silk Pod's public list (searched, downloaded, worn and removed on the Duo)
+  - [x] Music player widget, for whatever app is playing (looked at on the Duo; controls tested in the emulator with a test player)
+  - [x] Quick toggles for Wi-Fi, Bluetooth and Do Not Disturb, with volume and brightness. Android doesn't let apps switch Wi-Fi, so that opens Android's own panel (Do Not Disturb, volume and brightness switched in the emulator, all of it looked at on the Duo)
 
 - [ ] **15. Test on a real Retroid Pocket Duo**
   - [ ] ~~Test on a single-screen device~~ (dropped: only the Duo matters)
   - [x] Install and open on both of its screens
   - [ ] Confirm screen sizes, refresh rates and button codes (sizes and rates done)
   - [ ] Close and open the lid, while browsing and during a game
-  - [ ] Launch real games in real emulators on both screens
+  - [ ] Launch real games in real emulators on both screens (done for 3DS: Pokemon Ultra Sun and Ultra Moon, both `.cci`, start in Azahar and use both screens)
   - [ ] Measure real frame rates, startup, memory and battery use

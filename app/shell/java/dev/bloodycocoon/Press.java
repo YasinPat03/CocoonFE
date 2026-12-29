@@ -34,6 +34,8 @@ final class Press {
         assets = from;
     }
 
+    static Typeface bold() { return bold; }
+
     /** Null when `key` doesn't name a print. */
     static Bitmap print(String key, int size) {
         if (key.length() < 3 || key.charAt(1) != ':') return null;
@@ -423,6 +425,145 @@ final class Press {
             c.drawBitmap(mask, null, all, keep);
         }
         if (over != null) c.drawBitmap(over, null, all, ink(0xFFFFFFFF));
+        return b;
+    }
+
+    /** Fills `to` with the middle of a picture. */
+    private static void cover(Canvas c, Bitmap from, RectF to, Paint p) {
+        float k = Math.max(to.width() / from.getWidth(), to.height() / from.getHeight()), w = from.getWidth() * k, h = from.getHeight() * k;
+        c.save();
+        c.clipRect(to);
+        c.drawBitmap(from, null, new RectF(to.centerX() - w / 2, to.centerY() - h / 2, to.centerX() + w / 2, to.centerY() + h / 2), p);
+        c.restore();
+    }
+
+    /**
+     * A photo on white card with a strip of tape. `whole` shows all of it instead of a part that is 4 by 3. `stuck` lists
+     * stickers as name, x, y, size and turn. Blood knows the margins too: see WINDOW in pods.blood.
+     */
+    static Bitmap polaroid(Bitmap photo, boolean whole, String tape, boolean film, String stuck, String words, int size) {
+        float ratio = whole ? photo.getHeight() / (float) photo.getWidth() : 0.75f;
+        float foot = whole ? 0.092f : 0.15f, more = 0.0906f + foot + 0.04f;
+        float w = Math.min(size, size / (0.8188f * ratio + more));
+        float ww = w * 0.8188f, wh = ww * ratio, x = w * 0.0906f;
+        Bitmap b = paper(Math.round(w), Math.round(wh + w * more));
+        Canvas c = new Canvas(b);
+        RectF card = new RectF(w * 0.04f, w * 0.04f, w * 0.96f, b.getHeight() - w * 0.04f);
+        Paint under = ink(0x55101020);
+        under.setMaskFilter(new BlurMaskFilter(w * 0.018f, BlurMaskFilter.Blur.NORMAL));
+        c.drawRoundRect(card.left, card.top + w * 0.012f, card.right, card.bottom + w * 0.012f, w * 0.012f, w * 0.012f, under);
+        c.drawRoundRect(card, w * 0.012f, w * 0.012f, ink(0xFFFFFDF8));
+        RectF in = new RectF(x, x, x + ww, x + wh);
+        Bitmap on = photo;
+        if (!stuck.isEmpty()) {
+            on = photo.copy(Bitmap.Config.ARGB_8888, true);
+            Canvas d = new Canvas(on);
+            for (String one : stuck.split(";")) {
+                String[] s = one.split(",");
+                int side = Math.max(4, on.getWidth() * Integer.parseInt(s[3]) / 1000);
+                Bitmap st = sticker(s[0], Integer.parseInt(s[4]), side);
+                if (st != null) d.drawBitmap(st, on.getWidth() * Integer.parseInt(s[1]) / 1000f - side / 2f, on.getHeight() * Integer.parseInt(s[2]) / 1000f - side / 2f, null);
+            }
+        }
+        c.drawRect(in, ink(0xFF17151C));
+        cover(c, on, in, ink(0xFFFFFFFF));
+        // A little light falls across it.
+        Paint shine = ink(0);
+        shine.setShader(new LinearGradient(in.left, in.top, in.left + ww * 0.7f, in.bottom, new int[] { 0x24FFFFFF, 0x0AFFFFFF, 0 }, new float[] { 0, 0.42f, 0.44f }, Shader.TileMode.CLAMP));
+        c.drawRect(in, shine);
+        if (film) {
+            float r = ww * (whole ? 0.075f : 0.13f);
+            Paint soft = ink(0x66000000);
+            soft.setMaskFilter(new BlurMaskFilter(r * 0.3f, BlurMaskFilter.Blur.NORMAL));
+            c.drawCircle(in.centerX(), in.centerY() + r * 0.1f, r, soft);
+            c.drawCircle(in.centerX(), in.centerY(), r, ink(0xF2FFFFFF));
+            c.drawPath(shape("\uE007", in.centerX() + r * 0.05f, in.centerY(), r * 1.15f), ink(color(tape)));
+        }
+        if (!words.isEmpty()) {
+            Paint p = ink(0xFF4A4452);
+            p.setTypeface(bold);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setTextSize(w * (whole ? 0.047f : 0.082f));
+            String line = words;
+            while (line.length() > 2 && p.measureText(line) > ww) line = line.substring(0, line.length() - 2).trim() + "\u2026";
+            c.drawText(line, w / 2, in.bottom + (card.bottom - in.bottom) * (whole ? 0.66f : 0.64f), p);
+        }
+        // The tape, a little askew, with stripes one can look through.
+        float tw = w * (whole ? 0.17f : 0.3f), th = w * (whole ? 0.042f : 0.075f);
+        c.save();
+        c.rotate(-3, w / 2, w * 0.045f);
+        RectF strip = new RectF(w / 2 - tw / 2, w * 0.045f - th / 2, w / 2 + tw / 2, w * 0.045f + th / 2);
+        c.drawRect(strip, ink(0xC8000000 | mix(color(tape), 0xFFFFFFFF, 0.45f) & 0xFFFFFF));
+        c.clipRect(strip);
+        Paint line = ink(0x59FFFFFF);
+        line.setStrokeWidth(th * 0.22f);
+        for (float i = strip.left - th; i < strip.right + th; i += th * 0.55f) c.drawLine(i, strip.bottom, i + th, strip.top, line);
+        c.restore();
+        return b;
+    }
+
+    /** A theme's preview on white card, ready to be pegged to a line. */
+    static Bitmap hung(Bitmap shot, int size) {
+        int h = Math.round(size * 0.61f);
+        Bitmap b = paper(size, h);
+        Canvas c = new Canvas(b);
+        float m = size * 0.03f, edge = size * 0.026f, r = size * 0.055f;
+        RectF card = new RectF(m, m * 0.6f, size - m, h - m * 1.4f);
+        Paint under = ink(0x50101020);
+        under.setMaskFilter(new BlurMaskFilter(m * 0.55f, BlurMaskFilter.Blur.NORMAL));
+        c.drawRoundRect(card.left, card.top + m * 0.4f, card.right, card.bottom + m * 0.4f, r, r, under);
+        c.drawRoundRect(card, r, r, ink(0xFFFFFFFF));
+        RectF in = new RectF(card.left + edge, card.top + edge, card.right - edge, card.bottom - edge);
+        // Cut by painting, so that its corners are smooth.
+        float k = Math.max(in.width() / shot.getWidth(), in.height() / shot.getHeight());
+        android.graphics.BitmapShader paint = new android.graphics.BitmapShader(shot, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        Matrix fit = new Matrix();
+        fit.setScale(k, k);
+        fit.postTranslate(in.centerX() - shot.getWidth() * k / 2, in.centerY() - shot.getHeight() * k / 2);
+        paint.setLocalMatrix(fit);
+        Paint p = ink(0xFFFFFFFF);
+        p.setShader(paint);
+        c.drawRoundRect(in, r - edge * 0.6f, r - edge * 0.6f, p);
+        return b;
+    }
+
+    /** A record with a cover, or a bright label, in its middle. */
+    static Bitmap record(Bitmap art, int size) {
+        Bitmap b = paper(size, size);
+        Canvas c = new Canvas(b);
+        float mid = size / 2f, r = size * 0.47f;
+        Paint under = ink(0x66000010);
+        under.setMaskFilter(new BlurMaskFilter(size * 0.018f, BlurMaskFilter.Blur.NORMAL));
+        c.drawCircle(mid, mid + size * 0.012f, r, under);
+        c.drawCircle(mid, mid, r, ink(0xFF17161B));
+        Paint groove = ink(0x1FFFFFFF);
+        groove.setStyle(Paint.Style.STROKE);
+        groove.setStrokeWidth(size * 0.0035f);
+        for (int i = 0; i < 9; i++) c.drawCircle(mid, mid, r * (0.5f + i * 0.055f), groove);
+        // Two wedges of light turn with it, which is how one sees it turn.
+        Paint shine = ink(0);
+        shine.setShader(new android.graphics.SweepGradient(mid, mid, new int[] { 0, 0x38FFFFFF, 0, 0, 0x24FFFFFF, 0, 0 }, new float[] { 0, 0.07f, 0.15f, 0.5f, 0.57f, 0.65f, 1 }));
+        c.drawCircle(mid, mid, r * 0.97f, shine);
+        float label = r * 0.44f;
+        Path round = new Path();
+        round.addCircle(mid, mid, label, Path.Direction.CW);
+        if (art != null) {
+            float k = Math.max(label * 2 / art.getWidth(), label * 2 / art.getHeight());
+            android.graphics.BitmapShader paint = new android.graphics.BitmapShader(art, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            Matrix fit = new Matrix();
+            fit.setScale(k, k);
+            fit.postTranslate(mid - art.getWidth() * k / 2, mid - art.getHeight() * k / 2);
+            paint.setLocalMatrix(fit);
+            Paint p = ink(0xFFFFFFFF);
+            p.setShader(paint);
+            c.drawPath(round, p);
+        } else {
+            Paint p = ink(0);
+            p.setShader(new LinearGradient(0, mid - label, 0, mid + label, 0xFFFFB3C4, 0xFFF0506E, Shader.TileMode.CLAMP));
+            c.drawPath(round, p);
+            c.drawPath(shape("\uE02B", mid, mid - label * 0.42f, label * 0.62f), ink(0xF2FFFFFF));
+        }
+        c.drawCircle(mid, mid, r * 0.05f, ink(0xFFF4F2EE));
         return b;
     }
 

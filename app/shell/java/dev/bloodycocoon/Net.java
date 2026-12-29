@@ -10,11 +10,11 @@ import java.security.MessageDigest;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** The two downloads a person can ask for: covers, and newer platforms. */
+/** Downloads a person can ask for: covers, and newer platforms. {@link Shop} has the themes. */
 final class Net {
     private static final String CATALOGUE = "https://raw.githubusercontent.com/KansoMirai/CocoonFE/catalogue/";
 
-    private static byte[] get(String url) throws IOException {
+    static byte[] get(String url) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(10000);
         c.setReadTimeout(20000);

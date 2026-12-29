@@ -36,7 +36,7 @@ public final class Beside extends Activity {
     void fill() {
         MainActivity main = MainActivity.current.get();
         if (main == null) finish();
-        else setContentView(main.lower() ? main.library(this) : new Glance(this).view);
+        else setContentView(main.lower() ? main.library(this) : new Glance(this).both);
     }
 
     private void back() {

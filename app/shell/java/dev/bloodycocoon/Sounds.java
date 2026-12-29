@@ -81,10 +81,16 @@ final class Sounds {
         heard(heard);
     }
 
+    /** Another app's music, or a film with sound, goes first. */
+    private boolean yields;
+
+    synchronized void yield_(boolean to) { yields = to; heard(heard); }
+
     /** Music plays only while the library is in front of someone. */
     synchronized void heard(boolean yes) {
         heard = yes;
         if (music == null) return;
+        yes = yes && !yields;
         if (yes && !music.isPlaying()) music.start();
         else if (!yes && music.isPlaying()) music.pause();
     }

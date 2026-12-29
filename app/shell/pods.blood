@@ -1,0 +1,1191 @@
+/// The pages over the library: the scrapbook, the theme shop and quick settings, what the large screen makes of them, their
+/// widgets, and the telly that shows a game's video.
+namespace bloody.shell.view
+
+// The scrapbook
+
+const TAPES: [u32; 5] = [0x6FC3F7, 0xF58FA6, 0xF7C948, 0x86D29A, 0xB79BF2]
+
+/// Each picture keeps its tape and the way it leans.
+priv fn sum_of(path: str) -> u64 {
+    let n: u64 = 0
+    for c in std.bytes.of_str(path) { n = (n * 31 + c.to_u64()) % 65521 }
+    n
+}
+priv fn lean_of(path: str) -> f32 { [-2.6f32, 1.8, -1.2, 2.8, -1.9, 1.1, 2.2][sum_of(path) % 7] }
+
+/// Every fact about a picture that its print depends on. A `whole` one has its stickers and words put on top of it here, since those change.
+priv fn small_print(s: App, x: bloody.snaps.Shot) -> str {
+    let page = s.m.saved.page(x.path)
+    let stuck = ""
+    for k in page.stuck { stuck = "$stuck${if stuck.is_empty() { "" } else { ";" }}${k.name},${k.x},${k.y},${k.size},${k.turn}" }
+    "p:small\n${hex6(TAPES[sum_of(x.path) % 5])}\n${if x.film { "1" } else { "0" }}\n$stuck\n${page.note.replace("\n", " ")}\n${x.path}"
+}
+priv fn whole_print(path: str, film: bool) -> str { "p:whole\n${hex6(TAPES[sum_of(path) % 5])}\n${if film { "1" } else { "0" }}\n\n\n$path" }
+
+/// The photo on a print, in parts of the print's width: its left and top edge, its width, and what the card adds to its height.
+const WINDOW: (f32, f32, f32) = (0.0906, 0.8188, 0.2226)
+
+/// Kraft paper, in the shade of the theme.
+priv fn kraft(t: bloody.theme.Theme) -> (u32, u32) {
+    if t.dark { (bloody.theme.mix(t.panel, 0x6B5138, 110), bloody.theme.mix(t.panel, 0x4A3828, 110)) } else { (bloody.theme.mix(t.panel, 0xF0DDBB, 190), bloody.theme.mix(t.panel, 0xE3C79A, 190)) }
+}
+
+/// A page of paper with a seam sewn around it.
+priv fn paper(t: bloody.theme.Theme, w: f32, h: f32, radius: f32, mut v: ui.View<bloody.model.Msg>) {
+    let (a, b) = kraft(t)
+    let st = v.style(ui.Style { radius, gradient: .Some(ui.Gradient { from: rgb(a), to: rgb(b), vertical: true }), shadow_blur: 7.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.42 } else { 0.2 } })
+    v.stack("paper", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+    let thread = faint(if t.dark { 0xFFE7C2 } else { 0x9A7444 }, 0.34)
+    v.canvas("seam", ui.Size.new(w, h)) { mut c, _ =>
+        let (inset, r): (f32, f32) = (7.0, more(radius - 7.0, 2.0))
+        for side in 0..4u64 {
+            let long = if side % 2 == 0 { w } else { h } - (inset + r) * 2.0
+            let n = (long / 13.0).to_u64()
+            for i in 0..n {
+                let a = inset + r + (i.to_f32() + 0.2) * long / n.to_f32()
+                let b = a + long / n.to_f32() * 0.6
+                let (from, to) = match side {
+                    0 => (ui.canvas.Pt.new(a, inset), ui.canvas.Pt.new(b, inset)), 1 => (ui.canvas.Pt.new(w - inset, a), ui.canvas.Pt.new(w - inset, b))
+                    2 => (ui.canvas.Pt.new(a, h - inset), ui.canvas.Pt.new(b, h - inset)), _ => (ui.canvas.Pt.new(inset, a), ui.canvas.Pt.new(inset, b))
+                }
+                c.line(from, to, ui.canvas.StrokeStyle { width: 2.0, ink: thread, caps: ui.CAP_ROUND })
+            }
+        }
+    }
+    }
+}
+
+priv fn album_icon(a: bloody.snaps.Album) -> str {
+    match a { .All => bloody.shell.icons.CAMERA, .Loved => bloody.shell.icons.HEART, .Films => bloody.shell.icons.TELLY, .Game(_) => bloody.shell.icons.PAD, .Loose => bloody.shell.icons.STICKER }
+}
+priv fn album_color(a: bloody.snaps.Album) -> u32 {
+    match a { .All => 0x2FA3E6, .Loved => 0xF0506E, .Films => 0x7C6CF5, .Game(_) => 0x1FAF80, .Loose => 0xF29A1F }
+}
+
+/// The first of the albums that have room beside each other. The open one takes the most.
+priv fn album_window(s: App) -> (u64, u64) {
+    let n = s.m.snaps.albums.len()
+    let at = s.m.snaps.albums.index_of(s.m.snaps.album) ?? 0
+    let room: u64 = if s.m.width < 600.0 { 3 } else { 5 }
+    let first = if at + 1 < room || n <= room { 0 } else { std.num.min<u64>(at + 2 - room, n - room) }
+    (first, std.num.min<u64>(first + room, n))
+}
+
+/// The page: albums along the top, and photographs taped to paper.
+priv fn scrapbook(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let book = s.m.snaps
+    put(mut v, "back", 14.0, 13.0) { mut v => header(t, "Scrapbook", mut v) }
+    if book.craft is .Some(_) { workbench(s, t, mut v); return }
+    let n = book.list.len()
+    if n == 0 {
+        let (says, more_) = if !s.m.granted { ("It can't see your pictures yet", "Allow file access in the menu, under Settings") } else if !book.read { ("Turning the pages", "") }
+            else { ("Nothing taped in yet", "Hold Power and Volume down in a game. The picture lands here, filed under that game.") }
+        blank(s, t, says, more_, "s:instant_camera:-8", mut v)
+        return
+    }
+    if book.albums.len() > 1 { albums(s, t, 196.0, w - 210.0, mut v) }
+    let (sw, sh) = (w - 28.0, h - 64.0 - 78.0)
+    put(mut v, "sheet", 14.0, 64.0) { mut v => paper(t, sw, sh, 22.0, mut v) }
+    // A few pictures have the page to themselves.
+    let (across, down) = if n <= bloody.snaps.ACROSS { (n, 1u64) } else { (bloody.snaps.ACROSS, bloody.snaps.DOWN) }
+    let (cw, ch) = ((sw - 28.0) / across.to_f32(), (sh - 22.0) / down.to_f32())
+    let size = less(less(cw + 2.0, (ch - 2.0) / 0.8947), 290.0)
+    let first = book.top * across
+    let end = std.num.min<u64>(first + across * down, n)
+    let enter = v.style(ui.Style { fade_enter: true, enter_dy: 12.0 })
+    let kick = tap(s, mut v)
+    v.stack("album${s.m.snaps.albums.index_of(book.album) ?? 0}", ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
+        for pass in 0..2u64 { for i in first..end {
+            // The one in hand lies on top.
+            let on = i == book.sel
+            if on != (pass == 1) { continue }
+            let x = book.all[book.list[i]]
+            let (px, py) = (28.0 + cw * (((i - first) % across).to_f32() + 0.5) - size / 2.0, 76.0 + ch * (((i - first) / across).to_f32() + 0.5) - size * 0.447)
+            if on { ring(s, mut v, t, px + size * 0.02, py + size * 0.02, size * 0.96, size * 0.8547, 7.0, 5.0) }
+            put(mut v, "s${x.path}", px, py) { mut v =>
+                let glide_ = v.style(ui.Style { transition: .Curve(GLIDE.enter), animate: true })
+                v.stack("at", ui.Box { w: .Fixed(size), h: .Fixed(size * 0.8947), style: glide_ }) { mut v =>
+                    let up = v.spring("up", if on { 1.0 } else { 0.0 }, OPEN)
+                    let st = v.style(ui.Style { rotation: lean_of(x.path) * (1.0 - up) + if on { kick * -3.0 } else { 0.0 }, scale: 1.0 + up * 0.04 + if on { kick * 0.05 } else { 0.0 } })
+                    v.stack("p", ui.Box { w: .Fixed(size), h: .Fixed(size * 0.8947), style: st }) { mut v =>
+                        if s.find_art(small_print(s, x)) is .Some(_) { print_soft(s, mut v, "p", small_print(s, x), size) } else {
+                            put(mut v, "wait", size * 0.04, size * 0.04) { mut v =>
+                                let white = v.style(ui.Style { bg: .Some(rgb(0xFFFDF8)), radius: 2.0, shadow_blur: 4.0, shadow_dy: 2.0, shadow_alpha: 0.25 })
+                                v.rect("w", ui.Box { w: .Fixed(size * 0.92), h: .Fixed(size * 0.8147), style: white })
+                            }
+                        }
+                        if s.m.saved.page(x.path).loved { put(mut v, "heart", size * 0.76, size * -0.02) { mut v => popped(mut v, if on { kick * 0.3 } else { 0.0 }, if on { sway(s, 2600, 0, 6.0) } else { 0.0 }, size * 0.25) { mut v => print(s, mut v, "h", HEART_ON, size * 0.25) } } }
+                    }
+                    hit(mut v, "Picture ${i + 1}", .Shot(i))
+                }
+            }
+        } }
+    }
+    corners(s, t, bloody.shell.icons.HEART, if bloody.snaps.current(s.m) is .Some(x) && s.m.saved.page(x.path).loved { "Loved" } else { "Love" }, .Snap(.Love), .Snap(.Options), mut v)
+    let words = if s.m.low() { "${book.sel + 1} of $n" } else if bloody.snaps.current(s.m) is .Some(x) { dotted(bloody.snaps.caption(s.m, x), bloody.snaps.when(s.m, x.at)) } else { "" }
+    footing(s, t, words, book.top > 0, end < n, mut v)
+    // With one screen the picture fills that.
+    if book.big && !s.m.low() && bloody.snaps.current(s.m) is .Some(x) {
+        let dark = v.style(ui.Style { bg: .Some(rgb(0x08080A)), overlay: true })
+        v.stack("big", ui.Box { w: .Fill, h: .Fill, style: dark }) { mut v =>
+            photo(s, x.path, s.m.saved.page(x.path).stuck, 0, w, h, mut v)
+            hit(mut v, "Close", .Snap(.Look))
+        }
+    }
+}
+
+/// Two notes on one line, or the only one there is.
+priv fn dotted(a: str, b: str) -> str { if a.is_empty() { b.clone() } else { "$a  ·  $b" } }
+
+/// The albums as index tabs, between the buttons that turn them.
+priv fn albums(s: App, t: bloody.theme.Theme, x: f32, wide: f32, mut v: ui.View<bloody.model.Msg>) {
+    let (first, end) = album_window(s)
+    let list = s.m.snaps.albums
+    let small: f32 = 44.0
+    let open = wide - 76.0 - small * (end - first - 1).to_f32()
+    put(mut v, "albums", x, 13.0) { mut v =>
+        let bar = card(mut v, t, 15.0)
+        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(40.0), align: .Center, style: bar }) { mut v =>
+            turner(t, "L1", "Previous album", .Press(.Prev), 38.0, mut v)
+            for i in first..end {
+                let on = list[i] == s.m.snaps.album
+                v.stack("a$i", ui.Box { w: .Fixed(if on { open } else { small }), h: .Fill }) { mut v =>
+                    v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                        let art = match list[i] { .Game(key) => if s.m.find_game(key) is .Some(g) { s.m.games[g].art.clone() } else { "" }, _ => "" }
+                        if !art.is_empty() && s.find_art(art) is .Some(at) {
+                            let clip = v.style(ui.Style { radius: 7.0, clip_children: true })
+                            v.stack("c", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: clip }) { mut v => fill(mut v, "p", s.art[at], 28.0, 28.0, 1.0, false) }
+                        } else { print(s, mut v, "i", cut_in(album_icon(list[i]), album_color(list[i])), 32.0) }
+                        if on {
+                            let ink = font(mut v, 15.0, ui.FACE_BOLD, t.text)
+                            v.text("t", fit(bloody.snaps.album_name(s.m, list[i]), open - 48.0, 15.0), ink)
+                        }
+                    }
+                    if !on { hit(mut v, bloody.snaps.album_name(s.m, list[i]), .Album(i)) }
+                }
+            }
+            turner(t, "R1", "Next album", .Press(.Next), 38.0, mut v)
+        }
+    }
+}
+
+priv fn turner(t: bloody.theme.Theme, key: str, name: str, msg: bloody.model.Msg, w: f32, mut v: ui.View<bloody.model.Msg>) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+        v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => key_cap(mut v, "k", key, t) }
+        hit(mut v, name, msg)
+    }
+}
+
+/// X on the left and Y on the right, as in the library.
+priv fn corners(s: App, t: bloody.theme.Theme, which: str, name: str, x: bloody.model.Msg, y: bloody.model.Msg, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    put(mut v, "x", 14.0, h - 66.0) { mut v => hint(s, t, s.m.letter(.Arrange), which, name, x, mut v) }
+    put(mut v, "y", w - 84.0, h - 66.0) { mut v => hint(s, t, s.m.letter(.Mark), bloody.shell.icons.OPTIONS, "Options", y, mut v) }
+}
+
+/// A line between the corners, with arrows when there is more above or below.
+priv fn footing(s: App, t: bloody.theme.Theme, words: str, up: bool, down: bool, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let wide = less(reach(words, 14.0) + 92.0, w - 200.0)
+    put(mut v, "foot", (w - wide) / 2.0, h - 57.0) { mut v =>
+        let st = card(mut v, t, 18.0)
+        v.row("r", ui.Box { w: .Fixed(wide), h: .Fixed(36.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            chevron(t, "up", up, true, mut v)
+            let ink = centered(mut v, 14.0, ui.FACE_SEMIBOLD, t.text)
+            v.text_box("t", fit(words, wide - 66.0, 14.0), .Fixed(wide - 62.0), .Hug, ink)
+            v.describe_live_polite()
+            chevron(t, "down", down, false, mut v)
+        }
+    }
+}
+
+priv fn chevron(t: bloody.theme.Theme, key: str, show: bool, up: bool, mut v: ui.View<bloody.model.Msg>) {
+    v.canvas(key, ui.Size.new(30.0, 16.0)) { mut c, _ =>
+        if !show { return }
+        let (tip, ends): (f32, f32) = if up { (5.0, 11.0) } else { (11.0, 5.0) }
+        let st = ui.canvas.StrokeStyle { width: 2.8, ink: rgb(strong(t)), caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(9.0, ends), ui.canvas.Pt.new(15.0, tip), st)
+        c.line(ui.canvas.Pt.new(15.0, tip), ui.canvas.Pt.new(21.0, ends), st)
+    }
+}
+
+/// The buddy where a page has nothing to show, holding a sticker that fits.
+priv fn blank(s: App, t: bloody.theme.Theme, says: str, more_: str, sticker: str, mut v: ui.View<bloody.model.Msg>) {
+    let w = s.m.width
+    v.col("blank", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 5.0, pad: ui.Insets { top: 40.0 } }) { mut v =>
+        v.stack("who", ui.Box { w: .Fixed(210.0), h: .Fixed(168.0) }) { mut v =>
+            put(mut v, "b", 12.0, 0.0) { mut v => mascot(s, mut v, t, if s.m.saved.alone { "" } else { s.m.mood() }, 164.0, (0.5, 0.3)) }
+            put(mut v, "s", if s.m.saved.alone { 55.0 } else { 126.0 }, 74.0 + sway(s, 3000, 0, 4.0)) { mut v => popped(mut v, 0.0, sway(s, 4200, 500, 7.0), 92.0) { mut v => print_soft(s, mut v, "p", sticker, 92.0) } }
+        }
+        let big = centered(mut v, 22.0, ui.FACE_BOLD, t.text)
+        v.text("t", says, big)
+        v.describe_live_polite()
+        if !more_.is_empty() {
+            let small = centered(mut v, 15.0, ui.FACE_SEMIBOLD, t.dim)
+            v.text_box("m", more_, .Fixed(less(w - 60.0, 400.0)), .Hug, small)
+        }
+    }
+}
+
+/// A whole picture with its stickers, as large as `w` by `h` allows.
+priv fn photo(s: App, path: str, stuck: Vec<bloody.store.Stuck>, held: u64, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let .Some(i) = s.find_art(path) else { return }
+    let a = s.art[i]
+    let k = less(w / a.w, h / a.h)
+    put(mut v, "photo", (w - a.w * k) / 2.0, (h - a.h * k) / 2.0) { mut v =>
+        let clip = v.style(ui.Style { clip_children: true, fade_enter: true })
+        v.stack("p$path", ui.Box { w: .Fixed(a.w * k), h: .Fixed(a.h * k), style: clip }) { mut v =>
+            v.image("p", ui.Size.new(a.w * k, a.h * k), ui.ImageId { raw: a.id.to_u32() })
+            stuck_on(s, stuck, held, a.w * k, a.h * k, mut v)
+        }
+    }
+}
+
+/// The stickers of a picture `w` by `h`. The one in hand dangles.
+priv fn stuck_on(s: App, stuck: Vec<bloody.store.Stuck>, held: u64, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    for i in 0..stuck.len() {
+        let k = stuck[i]
+        let size = w * k.size.to_f32() / 1000.0
+        let on = held == i + 1
+        // Left of the edge there is no padding to give, so it hangs from its far corner instead.
+        let (x, y) = (w * k.x.to_f32() / 1000.0 - size / 2.0, h * k.y.to_f32() / 1000.0 - size / 2.0)
+        let (gx, gy, gs) = (v.spring("x$i", x, GLIDE), v.spring("y$i", y, GLIDE), v.spring("s$i", size, OPEN))
+        v.col("k$i", ui.Box { w: .Fixed(more(gx + gs, 1.0)), h: .Fixed(more(gy + gs, 1.0)), align: .End, justify: .End }) { mut v =>
+            let up = v.spring("up", if on { 1.0 } else { 0.0 }, OPEN)
+            let st = v.style(ui.Style { rotation: k.turn.to_f32() + if on { sway(s, 1500, 0, 5.0) } else { 0.0 }, scale: 1.0 + up * 0.12 })
+            v.stack("s", ui.Box { w: .Fixed(gs), h: .Fixed(gs), style: st }) { mut v => print(s, mut v, "p", "s:${k.name}:0", gs) }
+        }
+    }
+}
+
+/// Where a picture gets its stickers: large, with a bar that says what the buttons do.
+priv fn workbench(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let .Some(x) = bloody.snaps.current(s.m) else { return }
+    let page = s.m.saved.page(x.path)
+    let held: u64 = if s.m.snaps.craft is .Some(c) && c.at is .Some(at) { at + 1 } else { 0 }
+    put(mut v, "sheet", 14.0, 64.0) { mut v => paper(t, w - 28.0, h - 142.0, 22.0, mut v) }
+    if s.find_art(whole_print(x.path, x.film)) is .Some(i) {
+        let a = s.art[i]
+        let pw = less(w - 60.0, (h - 152.0) * a.w / a.h)
+        let ph = pw * a.h / a.w
+        let (iw, ih) = (pw * WINDOW.1, ph - pw * WINDOW.2)
+        put(mut v, "photo", (w - pw) / 2.0, 64.0 + (h - 142.0 - ph) / 2.0) { mut v =>
+            v.stack("p", ui.Box { w: .Fixed(pw), h: .Fixed(ph) }) { mut v =>
+                print_soft(s, mut v, "p", whole_print(x.path, x.film), pw)
+                put(mut v, "in", pw * WINDOW.0, pw * WINDOW.0) { mut v =>
+                    let clip = v.style(ui.Style { clip_children: true })
+                    v.stack("c", ui.Box { w: .Fixed(iw), h: .Fixed(ih), style: clip }) { mut v =>
+                        stuck_on(s, page.stuck, held, iw, ih, mut v)
+                        let tall = (ih / iw * 1000.0).to_u64()
+                        v.col("dabs", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            for y in 0..14u64 { v.row_ix(y, ui.Box { w: .Fill, h: .Fixed(ih / 14.0) }) { mut v => for x in 0..24u64 {
+                                v.stack_ix(x, ui.Box { w: .Fixed(iw / 24.0), h: .Fill }) { mut v => hit(mut v, "Here", .Dab { x: (x * 1000 + 500) / 24, y: (y * 1000 + 500) / 14, tall }) }
+                            } } }
+                        }
+                    }
+                }
+                if !page.note.is_empty() { put(mut v, "note", pw * WINDOW.0, pw * WINDOW.0 + ih + pw * 0.016) { mut v => let ink = centered(mut v, pw * 0.04, ui.FACE_BOLD, 0x4A4452); v.text_box("t", fit(page.note, iw, pw * 0.04), .Fixed(iw), .Hug, ink) } }
+            }
+        }
+    }
+    let says = if bloody.snaps.held(s.m) is .Some(k) { bloody.stickers.name(k.name) } else if page.stuck.is_empty() { "Make it yours" } else if page.stuck.len() == 1 { "1 sticker" } else { "${page.stuck.len()} stickers" }
+    let does: Vec<(str, str, bloody.model.Msg)> = []
+    let b: [bloody.model.Button; 3] = [.Accept, .Arrange, if held > 0 { .Mark } else { .Back }]
+    let words = s.m.hints()
+    for i in 0..std.num.min<u64>(words.len(), 3) { does.push((words[i].0.clone(), words[i].1.clone(), .Press(b[i]))) }
+    if held > 0 { does.push(("L1", "", .Press(.Prev))); does.push(("R1", "Turn", .Press(.Next))) }
+    bar(s, t, says, does, mut v)
+}
+
+priv fn room_of(d: (str, str, bloody.model.Msg)) -> f32 { reach(d.1, 14.0) + if d.0.len() > 1 { 34.0 } else { 38.0 } }
+
+/// The buddy, a word about what is going on, and the buttons for it.
+priv fn bar(s: App, t: bloody.theme.Theme, says: str, does: Vec<(str, str, bloody.model.Msg)>, mut v: ui.View<bloody.model.Msg>) {
+    let mood = if s.m.saved.alone { "" } else { s.m.mood() }
+    let face: f32 = if mood.is_empty() { 18.0 } else { 66.0 }
+    let wide = face + reach(says, 17.0) + 24.0
+    for d in does { wide += room_of(d) }
+    put(mut v, "bench", (s.m.width - wide) / 2.0, s.m.height - 66.0) { mut v =>
+        let st = card(mut v, t, 19.0)
+        v.stack("bar", ui.Box { w: .Fixed(wide), h: .Fixed(54.0), style: st }) { mut v =>
+            if !mood.is_empty() { put(mut v, "who", 0.0, -13.0) { mut v => mascot(s, mut v, t, mood, 66.0, (0.4, -0.9)) } }
+            put(mut v, "in", face, 0.0) { mut v =>
+                v.row("r", ui.Box { w: .Hug, h: .Fixed(54.0), align: .Center }) { mut v =>
+                    v.col("says", ui.Box { w: .Fixed(reach(says, 17.0) + 14.0), h: .Hug }) { mut v =>
+                        let big = font(mut v, 17.0, ui.FACE_BOLD, t.text)
+                        v.text("t", says, big)
+                        v.describe_live_polite()
+                    }
+                    for i in 0..does.len() {
+                        v.stack_ix(i, ui.Box { w: .Fixed(room_of(does[i])), h: .Fill }) { mut v =>
+                            v.row("k", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                                key_cap(mut v, "k", does[i].0, t)
+                                let small = font(mut v, 14.0, ui.FACE_SEMIBOLD, t.text)
+                                if !does[i].1.is_empty() { v.text("t", does[i].1, small) }
+                            }
+                            hit(mut v, if does[i].1.is_empty() { does[i].0 } else { does[i].1 }, does[i].2)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The theme shop
+
+const SHELF_ICONS: [str; 3] = [bloody.shell.icons.HEART, bloody.shell.icons.STAR, bloody.shell.icons.SHIRT]
+const SHELF_COLORS: [u32; 3] = [0xF0506E, 0xF29A1F, 0x7C6CF5]
+
+/// A washing line from one side to the other, hanging through by `sag`.
+priv fn line_(t: bloody.theme.Theme, w: f32, sag: f32, mut v: ui.View<bloody.model.Msg>) {
+    let ink = rgb(if t.dark { bloody.theme.mix(t.dim, 0xFFFFFF, 60) } else { bloody.theme.mix(t.dim, 0xC79A62, 150) })
+    v.canvas("line", ui.Size.new(w, sag + 6.0)) { mut c, _ =>
+        let was = ui.canvas.Pt.new(0.0, 2.0)
+        for i in 1..25u64 {
+            let k = i.to_f32() / 24.0
+            let to = ui.canvas.Pt.new(w * k, 2.0 + droop(k) * sag)
+            c.line(was, to, ui.canvas.StrokeStyle { width: 2.6, ink, caps: ui.CAP_ROUND })
+            was = to
+        }
+    }
+}
+priv fn droop(k: f32) -> f32 { 4.0 * k * (1.0 - k) }
+
+priv fn shop(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let x = s.m.shop
+    put(mut v, "back", 14.0, 13.0) { mut v => header(t, "Theme shop", mut v) }
+    shelves(s, t, 196.0, w - 210.0, mut v)
+    let n = x.list.len()
+    let (across, down) = (bloody.shop.ACROSS, bloody.shop.DOWN)
+    let size = less((w - 28.0) / across.to_f32() - 8.0, ((h - 64.0 - 78.0) / down.to_f32() - 34.0) / 0.61)
+    let pitch = (h - 64.0 - 74.0) / down.to_f32()
+    let cw = (w - 20.0) / across.to_f32()
+    let first = x.top * across
+    let end = std.num.min<u64>(first + across * down, n)
+    let kick = tap(s, mut v)
+    if n == 0 {
+        // Something is always on the line, even before the shop is open.
+        if x.state is .Loading || x.state is .Closed {
+            put(mut v, "line0", 0.0, 74.0) { mut v => line_(t, w, 12.0, mut v) }
+            blank(s, t, "Opening the shutters", "", "s:pixels_beret:-8", mut v)
+        } else if x.state is .Failed {
+            blank(s, t, "Nobody answered the door", if s.m.online { "The shop may be busy." } else { "This device is offline." }, "s:pixels_tilted_nap:-8", mut v)
+            again(s, t, mut v)
+        } else if !x.find.is_empty() { blank(s, t, "Nothing by that name", "${s.m.letter(.Back)} puts the shelves back.", "s:pixels_goggles:-8", mut v) }
+        else { blank(s, t, "Your wardrobe is empty", "Everything in the shop is free. Take what you like.", "s:pixels_bucket_hat:-8", mut v) }
+        return
+    }
+    let enter = v.style(ui.Style { fade_enter: true, enter_dy: 12.0 })
+    for r in 0..down { if first + r * across < end { put(mut v, "line$r", 0.0, 64.0 + 8.0 + pitch * r.to_f32()) { mut v => line_(t, w, 9.0, mut v) } } }
+    v.stack("shelf${x.shelf.place()}", ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
+        for pass in 0..2u64 { for i in first..end {
+            let on = i == x.sel
+            if on != (pass == 1) { continue }
+            let a = x.all[x.list[i]]
+            let (c, r) = ((i - first) % across, (i - first) / across)
+            let mid = 10.0 + cw * (c.to_f32() + 0.5)
+            let y = 64.0 + 8.0 + pitch * r.to_f32() + droop(mid / w) * 9.0 + 2.0
+            let tall = size * 0.61
+            if on { ring(s, mut v, t, mid - size * 0.47, y + size * 0.018, size * 0.94, tall - size * 0.058, size * 0.055, 5.0) }
+            put(mut v, "w${a.id}", mid - size / 2.0, y) { mut v =>
+                v.stack("at", ui.Box { w: .Fixed(size), h: .Fixed(tall + 24.0) }) { mut v =>
+                    // Everything hangs from its pegs, and the wind gets to each in turn.
+                    let lean = if on { kick * 2.0 } else { sway(s, 4600 + (i % 3) * 700, i * 830, 1.1) }
+                    let up = v.spring("up", if on { 1.0 } else { 0.0 }, OPEN)
+                    let st = v.style(ui.Style { rotation: lean, anchor_x: 0.5, anchor_y: 0.0, scale: 1.0 + up * 0.02 })
+                    v.stack("hang", ui.Box { w: .Fixed(size), h: .Fixed(tall), style: st }) { mut v =>
+                        if s.find_art("h:${a.id}") is .Some(_) { print_soft(s, mut v, "p", "h:${a.id}", size) } else {
+                            // Until its picture is here it hangs there in its own colours.
+                            put(mut v, "wait", size * 0.03, size * 0.018) { mut v =>
+                                let white = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: size * 0.055, shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.25 })
+                                v.stack("w", ui.Box { w: .Fixed(size * 0.94), h: .Fixed(tall - size * 0.06), style: white }) { mut v =>
+                                    put(mut v, "in", size * 0.026, size * 0.026) { mut v => shaded(mut v, "c", size * 0.888, tall - size * 0.112, size * 0.04, rgb(a.colours[0]), rgb(a.colours[1])) }
+                                }
+                            }
+                        }
+                        for p in 0..2u64 { put(mut v, "peg$p", size * (0.17 + p.to_f32() * 0.62), -7.0) { mut v => peg(TAPES[(sum_of(a.id) + p) % 5], mut v) } }
+                        let part = if x.getting == a.id { v.spring("part", x.part.to_f32() / 100.0, GLIDE) } else { -1.0 }
+                        if part >= 0.0 { put(mut v, "part", size * 0.09, tall * 0.62) { mut v => gauge(t, part, size * 0.82, 20.0, "${x.part}%", mut v) } }
+                    }
+                    if bloody.shop.worn(s.m, a.id) { put(mut v, "worn", size * 0.7, -10.0) { mut v => print(s, mut v, "p", "s:solid_star:12", size * 0.27) } }
+                    else if bloody.shop.have(s.m, a.id) { put(mut v, "have", size * 0.74, -8.0) { mut v => print(s, mut v, "p", "s:checkmark:8", size * 0.24) } }
+                    put(mut v, "name", 0.0, tall + 1.0) { mut v =>
+                        let ink = centered(mut v, 13.0, if on { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, if on { t.text } else { t.dim })
+                        v.text_box("n", fit(a.name, size - 14.0, 13.0), .Fixed(size), .Hug, ink)
+                    }
+                    hit(mut v, a.name, .Ware(i))
+                }
+            }
+        } }
+    }
+    corners(s, t, bloody.shell.icons.SEARCH, "Search", .Shop(.Find), .Shop(.Options), mut v)
+    let words = if !x.getting.is_empty() { "${x.what}, ${x.part}%" } else if s.m.low() { "${x.sel + 1} of ${bloody.shop.many(n)}" } else if bloody.shop.current(s.m) is .Some(a) { "${a.name} by ${a.author}" } else { "" }
+    footing(s, t, words, x.top > 0, end < n, mut v)
+}
+
+/// A clothes peg.
+priv fn peg(color: u32, mut v: ui.View<bloody.model.Msg>) {
+    let st = v.style(ui.Style { radius: 3.5, gradient: .Some(ui.Gradient { from: rgb(bloody.theme.mix(color, 0xFFFFFF, 80)), to: rgb(color), vertical: true }), shadow_blur: 2.5, shadow_dy: 1.0, shadow_alpha: 0.35 })
+    v.stack("peg", ui.Box { w: .Fixed(9.0), h: .Fixed(23.0), style: st }) { mut v => put(mut v, "gap", 1.5, 8.0) { mut v => shaded(mut v, "s", 6.0, 2.5, 1.2, faint(0x000000, 0.3), faint(0x000000, 0.18)) } }
+}
+
+/// How far something is, as a fat bar with stripes running along it.
+priv fn gauge(t: bloody.theme.Theme, part: f32, w: f32, h: f32, words: str, mut v: ui.View<bloody.model.Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: h / 2.0, shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.4 })
+    v.stack("gauge", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+        put(mut v, "in", 3.0, 3.0) { mut v =>
+            let none = v.style(ui.Style { bg: .Some(rgb(0xD9DCE4)), radius: h / 2.0 - 3.0, clip_children: true })
+            v.stack("e", ui.Box { w: .Fixed(w - 6.0), h: .Fixed(h - 6.0), style: none }) { mut v => shaded(mut v, "g", more((w - 6.0) * less(more(part, 0.0), 1.0), h - 6.0), h - 6.0, h / 2.0 - 3.0, rgb(wear(t).0), rgb(wear(t).1)) }
+        }
+        v.col("t", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let ink = centered(mut v, h * 0.58, ui.FACE_BOLD, 0x2B2B33)
+            v.text_box("n", words, .Fixed(w), .Hug, ink)
+        }
+    }
+}
+
+priv fn again(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    put(mut v, "again", s.m.width / 2.0 - 85.0, s.m.height - 84.0) { mut v =>
+        v.stack("b", ui.Box { w: .Fixed(170.0), h: .Fixed(46.0) }) { mut v =>
+            pill(bloody.shell.icons.AGAIN, "", t.accent, t.accent2, mut v)
+            shaded(mut v, "g", 170.0, 46.0, 16.0, rgb(t.accent), rgb(t.accent2))
+            v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                icon(mut v, "i", bloody.shell.icons.AGAIN, 19.0, ink_on(t.accent2))
+                let ink = font(mut v, 16.0, ui.FACE_BOLD, ink_on(t.accent2))
+                v.text("t", "Try again", ink)
+            }
+            hit(mut v, "Try again", .Shop(.Again))
+        }
+    }
+}
+
+/// The three shelves between L1 and R1, or the words that were looked for.
+priv fn shelves(s: App, t: bloody.theme.Theme, x: f32, wide: f32, mut v: ui.View<bloody.model.Msg>) {
+    let each = (wide - 76.0) / 3.0
+    put(mut v, "shelves", x, 13.0) { mut v =>
+        let st = card(mut v, t, 15.0)
+        v.row("bar", ui.Box { w: .Fixed(wide), h: .Fixed(40.0), align: .Center, style: st }) { mut v =>
+            if !s.m.shop.find.is_empty() {
+                v.stack("find", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                        icon(mut v, "i", bloody.shell.icons.SEARCH, 18.0, strong(t))
+                        let ink = font(mut v, 15.0, ui.FACE_BOLD, t.text)
+                        v.text_box("t", fit(s.m.shop.find, wide - 160.0, 15.0), .Fill, .Hug, ink)
+                        key_cap(mut v, "b", s.m.letter(.Back), t)
+                        let small = font(mut v, 14.0, ui.FACE_SEMIBOLD, t.dim)
+                        v.text("c", "Clear", small)
+                    }
+                    hit(mut v, "Clear the search", .Press(.Back))
+                }
+                return
+            }
+            turner(t, "L1", "Previous shelf", .Press(.Prev), 38.0, mut v)
+            for i in 0..3u64 {
+                let on = s.m.shop.shelf.place() == i
+                v.stack("s$i", ui.Box { w: .Fixed(each), h: .Fill }) { mut v =>
+                    if on { put(mut v, "on", 2.0, 4.0) { mut v => shaded(mut v, "g", each - 4.0, 32.0, 12.0, rgb(t.inset), rgb(t.inset)) } }
+                    v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                        print(s, mut v, "i", cut_in(SHELF_ICONS[i], SHELF_COLORS[i]), 28.0)
+                        let ink = font(mut v, 15.0, if on { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, if on { t.text } else { t.dim })
+                        v.text("t", bloody.shop.SHELVES[i], ink)
+                    }
+                    if !on { hit(mut v, bloody.shop.SHELVES[i], .Shelf(i)) }
+                }
+            }
+            turner(t, "R1", "Next shelf", .Press(.Next), 38.0, mut v)
+        }
+    }
+}
+
+// Quick settings
+
+/// The picture and colour of everything on the page.
+priv fn dial_look(d: bloody.quick.Do) -> (str, u32) {
+    match d {
+        .Wifi => (bloody.shell.icons.WIFI, 0x2FA3E6), .Blue => (bloody.shell.icons.BLUETOOTH, 0x4C6FF0), .Hush => (bloody.shell.icons.MOON, 0x7C6CF5), .More => (bloody.shell.icons.GEAR, 0x7A8090)
+        .Volume => (bloody.shell.icons.SOUND, 0x1FAF80), .Light => (bloody.shell.icons.SUN, 0xF29A1F), .Before => (bloody.shell.icons.BEFORE, 0xF0506E), .Play => (bloody.shell.icons.PLAY, 0xF0506E)
+        .After => (bloody.shell.icons.AFTER, 0xF0506E), .Names => (bloody.shell.icons.MUSIC, 0xF0506E)
+    }
+}
+const QUIET_COLOR: u32 = 0x9AA0AE
+
+priv fn quick(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let q = s.m.quick
+    let enter = v.style(ui.Style { fade_enter: true, enter_dy: 14.0 })
+    v.stack("quick", ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
+        put(mut v, "back", 14.0, 13.0) { mut v => header(t, "Quick settings", mut v) }
+        if !s.m.low() { corner(mut v, "status", 14.0, 11.0) { mut v => status(s, t, mut v) } }
+        let left: f32 = 18.0
+        let wide = w - left * 2.0
+        let gap: f32 = 14.0
+        let each = (wide - gap * 3.0) / 4.0
+        let (y0, y1, y2, y3) = (70.0f32, 184.0f32, 246.0f32, 312.0f32)
+        let (tall, bar_h) = (98.0f32, 46.0f32)
+        let song = h - y3 - 18.0
+        let at = q.at()
+        let kick = tap(s, mut v)
+        let (kx, ky) = knobs(w, y3, song)
+        let big: f32 = if at is .Play { 58.0 } else { 46.0 }
+        let r: (f32, f32, f32, f32, f32) = match q.row {
+            0 => (left + q.col.to_f32() * (each + gap), y0, each, tall, 24.0f32), 1 => (left, y1, wide, bar_h, 23.0f32), 2 => (left, y2, wide, bar_h, 23.0f32)
+            _ => if at is .Names { (kx - 4.0, ky - 46.0, 250.0, 34.0, 17.0f32) } else { (kx + KNOBS[q.col] - big / 2.0 - 4.0, ky + 25.0 - big / 2.0, big + 8.0, big + 8.0, big / 2.0 + 4.0) }
+        }
+        let ring_ = glide(s, mut v, true, r.0, r.1, r.2, r.3)
+        for i in 0..4u64 {
+            let d = bloody.quick.ROWS[0][i]
+            let on = match d { .Wifi => q.dials.wifi, .Blue => q.dials.blue, .Hush => q.dials.hush, _ => false }
+            let here = at == d
+            put(mut v, "d$i", left + i.to_f32() * (each + gap), y0) { mut v =>
+                let (which, color) = dial_look(d)
+                let k = v.spring("on", if on { 1.0 } else { 0.0 }, OPEN)
+                let part = (less(more(k, 0.0), 1.0) * 256.0).to_u32()
+                let (a, b) = (bloody.theme.mix(t.panel, bloody.theme.mix(color, 0xFFFFFF, 70), part), bloody.theme.mix(t.panel, color, part))
+                let st = v.style(ui.Style { radius: 24.0, gradient: .Some(ui.Gradient { from: rgb(a), to: rgb(b), vertical: true }), shadow_blur: 7.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.42 } else { 0.2 } })
+                v.stack("b", ui.Box { w: .Fixed(each), h: .Fixed(tall), style: st }) { mut v =>
+                    put(mut v, "i", each / 2.0 - 27.0, 6.0) { mut v => popped(mut v, if here { kick * 0.18 } else { 0.0 } + (k - 1.0) * 0.06, if here { kick * -10.0 + sway(s, 3400, 0, 4.0) } else { 0.0 }, 54.0) { mut v => print(s, mut v, "p", cut_in(which, if on { bloody.theme.mix(color, 0, 40) } else if d is .More { color } else { QUIET_COLOR }), 54.0) } }
+                    put(mut v, "t", 0.0, 58.0) { mut v =>
+                        v.col("c", ui.Box { w: .Fixed(each), h: .Hug, align: .Center }) { mut v =>
+                            let name = centered(mut v, 15.0, ui.FACE_BOLD, if on { 0xFFFFFF } else { t.text })
+                            v.text_box("n", match d { .Hush => "Do Not Disturb", .More => "Android", _ => bloody.quick.about(q, d).0 }, .Fixed(each), .Hug, name)
+                            let small = centered(mut v, 12.0, ui.FACE_SEMIBOLD, if on { 0xFFFFFF } else { t.dim })
+                            v.text_box("s", if d is .More { "All settings" } else if on { "On" } else { "Off" }, .Fixed(each), .Hug, small)
+                        }
+                    }
+                    hit(mut v, bloody.quick.about(q, d).0, .Dial(d))
+                }
+            }
+        }
+        slider(s, t, .Volume, left, y1, wide, bar_h, q.dials.volume.to_f32() / q.dials.loud.to_f32(), if q.dials.volume == 0 { "Muted" } else { "${q.dials.volume * 100 / q.dials.loud}%" }, at is .Volume, kick, mut v)
+        slider(s, t, .Light, left, y2, wide, bar_h, q.dials.light.to_f32() / 100.0, "${q.dials.light}%", at is .Light, kick, mut v)
+        put(mut v, "song", left, y3) { mut v => player(s, t, wide, song, kick, mut v) }
+        band(mut v, t, ring_, r.4, 5.0)
+    }
+}
+
+/// A chunky slider. What it changes rides along on its thumb.
+priv fn slider(s: App, t: bloody.theme.Theme, d: bloody.quick.Do, x: f32, y: f32, w: f32, h: f32, part: f32, says: str, on: bool, kick: f32, mut v: ui.View<bloody.model.Msg>) {
+    let (which, color) = dial_look(d)
+    put(mut v, bloody.quick.about(s.m.quick, d).0, x, y) { mut v =>
+        let st = card(mut v, t, h / 2.0)
+        v.stack("b", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+            let long = w - 82.0
+            let k = v.spring("part", less(more(part, 0.0), 1.0), GLIDE)
+            put(mut v, "track", 7.0, 7.0) { mut v => v.stack("t", ui.Box { w: .Fixed(long), h: .Fixed(h - 14.0) }) { mut v =>
+                let none = v.style(ui.Style { bg: .Some(rgb(t.inset)), radius: h / 2.0 - 7.0 })
+                v.rect("none", ui.Box { w: .Fixed(long), h: .Fixed(h - 14.0), style: none })
+                shaded(mut v, "full", (h - 14.0) + (long - h + 14.0) * k, h - 14.0, h / 2.0 - 7.0, rgb(bloody.theme.mix(color, 0xFFFFFF, 90)), rgb(color))
+            } }
+            put(mut v, "thumb", 7.0 + (long - h + 14.0) * k + (h - 14.0) / 2.0 - 23.0, h / 2.0 - 23.0) { mut v =>
+                popped(mut v, if on { kick * 0.2 } else { 0.0 }, if d is .Light { k * 180.0 } else if on { kick * -10.0 } else { 0.0 }, 46.0) { mut v => print(s, mut v, "p", cut_in(which, color), 46.0) }
+            }
+            put(mut v, "n", w - 72.0, 0.0) { mut v =>
+                v.col("c", ui.Box { w: .Fixed(66.0), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+                    let ink = centered(mut v, 14.0, ui.FACE_BOLD, t.text)
+                    v.text_box("t", says, .Fixed(66.0), .Hug, ink)
+                }
+            }
+            put(mut v, "hits", 7.0, 0.0) { mut v =>
+                v.row("r", ui.Box { w: .Fixed(long), h: .Fixed(h) }) { mut v => for i in 0..21u64 { v.stack_ix(i, ui.Box { w: .Fixed(long / 21.0), h: .Fill }) { mut v => hit(mut v, "${bloody.quick.about(s.m.quick, d).0} ${i * 5}%", .Slide { what: d, part: i }) } } }
+            }
+        }
+    }
+}
+
+/// The middles of the three buttons, from the left of their row.
+const KNOBS: [f32; 4] = [27.0, 91.0, 155.0, 0.0]
+/// Where that row starts on the page.
+priv fn knobs(w: f32, y: f32, h: f32) -> (f32, f32) { (18.0 + h + 74.0, y + h - 70.0 + 0.0 * w) }
+
+/// The three buttons for the music. `at` is the one selected.
+priv fn buttons(s: App, t: bloody.theme.Theme, k: f32, kick: f32, at: u64, home: bool, mut v: ui.View<bloody.model.Msg>) {
+    let playing_ = s.m.quick.tune.playing
+    v.row("keys", ui.Box { w: .Hug, h: .Fixed(58.0 * k), gap: 12.0 * k, align: .Center }) { mut v =>
+        for i in 0..3u64 {
+            let size = (if i == 1 { 58.0 } else { 46.0 }) * k
+            let d = [bloody.quick.Do.Before, .Play, .After][i]
+            v.stack_ix(i, ui.Box { w: .Fixed((if i == 1 { 58.0 } else { 52.0 }) * k), h: .Fixed(size) }) { mut v =>
+                v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    popped(mut v, if at == i { kick * 0.14 } else { 0.0 }, 0.0, size) { mut v =>
+                        let main = if home && at < 3 { at == i } else { i == 1 }
+                        let (a, b) = if main { (wear(t).0, wear(t).1) } else { (t.inset, t.inset) }
+                        shaded(mut v, "g", size, size, size / 2.0, rgb(a), rgb(b))
+                        v.col("i", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            icon(mut v, "i", if i == 1 && playing_ { bloody.shell.icons.PAUSE } else { dial_look(d).0 }, size * 0.44, if main { 0xFFFFFF } else { t.text })
+                        }
+                    }
+                }
+                hit(mut v, bloody.quick.about(s.m.quick, d).0, if home { .Knob(i) } else { .Dial(d) })
+            }
+        }
+    }
+}
+
+/// A cover with its record on the way out of it. That turns while there is music.
+priv fn sleeve(s: App, t: bloody.theme.Theme, art: str, spins: bool, size: f32, mut v: ui.View<bloody.model.Msg>) {
+    let out = v.spring("out", if spins { 1.0 } else { 0.42 }, OPEN)
+    v.stack("sleeve", ui.Box { w: .Fixed(size * 1.5), h: .Fixed(size) }) { mut v =>
+        put(mut v, "disc", size * (0.06 + 0.42 * out), size * 0.02) { mut v =>
+            let st = v.style(ui.Style { rotation: s.turn })
+            v.stack("d", ui.Box { w: .Fixed(size * 0.96), h: .Fixed(size * 0.96), style: st }) { mut v => print(s, mut v, "p", record_of(s, art), size * 0.96) }
+        }
+        let paper_ = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: size * 0.07, shadow_blur: 7.0, shadow_dy: 2.0, shadow_alpha: 0.4 })
+        v.stack("s", ui.Box { w: .Fixed(size), h: .Fixed(size), style: paper_ }) { mut v =>
+            put(mut v, "in", size * 0.03, size * 0.03) { mut v =>
+                let clip = v.style(ui.Style { radius: size * 0.05, clip_children: true })
+                let in_ = size * 0.94
+                v.stack("c", ui.Box { w: .Fixed(in_), h: .Fixed(in_), style: clip }) { mut v =>
+                    if !art.is_empty() && s.find_art(art) is .Some(i) { fill(mut v, "p", s.art[i], in_, in_, 1.0, true) } else {
+                        shaded(mut v, "g", in_, in_, 0.0, rgb(bloody.theme.mix(wear(t).0, 0xFFFFFF, 60)), rgb(wear(t).1))
+                        put(mut v, "n", in_ * 0.17, in_ * 0.17) { mut v => print(s, mut v, "p", "s:music_notes:-8", in_ * 0.66) }
+                    }
+                }
+            }
+        }
+    }
+}
+priv fn record_of(s: App, art: str) -> str { if !art.is_empty() && s.find_art(art) is .Some(_) { "v:$art" } else { "v:" } }
+
+/// Notes coming off a record.
+priv fn notes(s: App, x: f32, y: f32, size: f32, color: u32, mut v: ui.View<bloody.model.Msg>) {
+    if s.quiet { return }
+    for i in 0..3u64 {
+        let k = ((s.ms + i * 1100) % 3300).to_f32() / 3300.0
+        put(mut v, "note$i", x + size * (i.to_f32() * 0.5 + 0.3 * std.f32.sin(k * 7.0 + i.to_f32())), more(y - size * 2.6 * k, 0.0)) { mut v =>
+            let st = v.style(ui.Style { opacity: less(less(k * 5.0, (1.0 - k) * 2.5), 0.9), rotation: 14.0 * std.f32.sin(k * 6.0) })
+            v.stack("n", ui.Box { w: .Fixed(size), h: .Fixed(size), style: st }) { mut v => icon(mut v, "i", bloody.shell.icons.MUSIC, size * (0.7 + i.to_f32() * 0.12), color) }
+        }
+    }
+}
+
+/// The music on the page of quick settings.
+priv fn player(s: App, t: bloody.theme.Theme, w: f32, h: f32, kick: f32, mut v: ui.View<bloody.model.Msg>) {
+    let tune = s.m.quick.tune
+    let st = card(mut v, t, 24.0)
+    let size = h - 28.0
+    v.stack("player", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+        put(mut v, "cover", 14.0, 14.0) { mut v => sleeve(s, t, tune.art, tune.playing, size, mut v) }
+        if tune.playing { notes(s, 14.0 + size * 1.32, h * 0.5, 20.0, strong(t), mut v) }
+        let x = h + 74.0
+        let (title, by) = tune.lines()
+        if tune.known || tune.title != "" {
+            put(mut v, "words", x, 16.0) { mut v =>
+                v.col("c", ui.Box { w: .Fixed(w - x - 16.0), h: .Hug }) { mut v =>
+                    let big = font(mut v, 20.0, ui.FACE_BOLD, t.text)
+                    v.text("t", fit(title, w - x - 20.0, 20.0), big)
+                    let small = font(mut v, 15.0, ui.FACE_SEMIBOLD, t.dim)
+                    v.text("b", fit(by, w - x - 20.0, 15.0), small)
+                }
+            }
+        } else {
+            // Android keeps to itself what is playing until somebody allows it.
+            put(mut v, "ask", x - 4.0, h - 116.0) { mut v =>
+                let soft = v.style(ui.Style { bg: .Some(rgb(t.inset)), radius: 17.0 })
+                v.stack("b", ui.Box { w: .Fixed(250.0), h: .Fixed(34.0), style: soft }) { mut v =>
+                    v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                        icon(mut v, "i", bloody.shell.icons.MUSIC, 16.0, strong(t))
+                        let ink = font(mut v, 15.0, ui.FACE_BOLD, t.text)
+                        v.text("t", "Show what's playing", ink)
+                    }
+                    hit(mut v, "Show what's playing", .Dial(.Names))
+                }
+            }
+        }
+        put(mut v, "keys", x, h - 70.0) { mut v => buttons(s, t, 1.0, kick, if s.m.quick.row == 3 { s.m.quick.col } else { 9 }, false, mut v) }
+    }
+}
+
+// Widgets
+
+/// Photographs in a heap, with another one on top every few seconds.
+priv fn heap(s: App, t: bloody.theme.Theme, w: f32, h: f32, on: bool, kick: f32, cell: f32, mut v: ui.View<bloody.model.Msg>) {
+    let best = bloody.snaps.best(s.m)
+    v.stack("heap", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        paper(t, w, h, bend(t, cell), mut v)
+        if best.is_empty() {
+            let size = less(w, h) * 0.56
+            put(mut v, "cam", (w - size) / 2.0, h * 0.44 - size / 2.0) { mut v => popped(mut v, if on { kick * 0.14 } else { 0.0 }, if on { sway(s, 3400, 0, 5.0) } else { -6.0 }, size) { mut v => print(s, mut v, "p", "s:instant_camera:-8", size) } }
+            if h > 90.0 { put(mut v, "t", 0.0, h - 32.0) { mut v => let ink = centered(mut v, 12.0, ui.FACE_BOLD, if t.dark { 0xFFE7C2 } else { 0x7A5A33 }); v.text_box("t", "Your scrapbook", .Fixed(w), .Hug, ink) } }
+            return
+        }
+        let pw = less(h * 0.92, w * 0.84)
+        let ph = pw * 0.8947
+        // As many side by side as there is room for, and two more under each other.
+        let side = std.num.clamp<u64>((w / (pw * 0.72)).to_u64(), 1, std.num.min<u64>(best.len(), 4))
+        let step = if s.quiet { 0 } else { s.ms / 5000 }
+        let since = s.ms % 5000
+        for c in 0..side {
+            let mid = w * (c.to_f32() + 0.5) / side.to_f32()
+            let deep: u64 = if side == 1 { std.num.min<u64>(best.len(), 3) } else { 1 }
+            for d in 0..deep {
+                let back = deep - 1 - d
+                // The newest of the heap comes last.
+                let n = step + 1000 * best.len() - back
+                let x = s.m.snaps.all[best[if side == 1 { n % best.len() } else { (c + step / 2) % best.len() }]]
+                let fall = if back == 0 && side == 1 && best.len() > 1 && !s.quiet { less(since.to_f32() / 360.0, 1.0) } else { 1.0 }
+                let ease = 1.0 - (1.0 - fall) * (1.0 - fall)
+                let lean = lean_of(x.path) * 2.4 + back.to_f32() * -4.0
+                put(mut v, "c$c.$d", mid - pw / 2.0, (h - ph) / 2.0) { mut v =>
+                    let st = v.style(ui.Style { rotation: lean + (1.0 - ease) * 14.0 + if on && back == 0 { kick * -4.0 } else { 0.0 }, scale: 1.0 + (1.0 - ease) * 0.25 + if on && back == 0 { kick * 0.05 } else { 0.0 }, opacity: ease })
+                    v.stack("p", ui.Box { w: .Fixed(pw), h: .Fixed(ph), style: st }) { mut v => print(s, mut v, "p", small_print(s, x), pw) }
+                }
+            }
+        }
+    }
+}
+
+/// The music on the home screen.
+priv fn jukebox(s: App, t: bloody.theme.Theme, w: f32, h: f32, on: bool, kick: f32, cell: f32, msg: bloody.model.Msg, mut v: ui.View<bloody.model.Msg>) {
+    let st = card(mut v, t, bend(t, cell))
+    let tune = s.m.quick.tune
+    let edit = s.m.edit is .Some(_)
+    let size = less(h - 24.0, w * 0.27)
+    v.stack("jukebox", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+        if !edit { hit(mut v, "Music", msg) }
+        let narrow = w < h * 1.5
+        if narrow {
+            // Only the record fits.
+            let d = less(w, h) - 20.0
+            put(mut v, "disc", (w - d) / 2.0, (h - d) / 2.0) { mut v =>
+                let turned = v.style(ui.Style { rotation: s.turn })
+                v.stack("d", ui.Box { w: .Fixed(d), h: .Fixed(d), style: turned }) { mut v => print(s, mut v, "p", record_of(s, tune.art), d) }
+            }
+            return
+        }
+        put(mut v, "cover", 12.0, (h - size) / 2.0) { mut v => sleeve(s, t, tune.art, tune.playing, size, mut v) }
+        if tune.playing { notes(s, 12.0 + size * 1.24, h * 0.42, 14.0, strong(t), mut v) }
+        let x = 12.0 + size * 1.34 + 6.0
+        let room = w - x - 10.0
+        let (title, by) = tune.lines()
+        let k = less(room / 188.0, 0.86)
+        let tall = 42.0 + 58.0 * k
+        put(mut v, "words", x, more((h - tall) / 2.0, 8.0)) { mut v =>
+            v.col("c", ui.Box { w: .Fixed(room), h: .Hug, gap: 4.0 }) { mut v =>
+                v.col("two", ui.Box { w: .Fixed(room), h: .Fixed(38.0) }) { mut v =>
+                    let big = font(mut v, 15.0, ui.FACE_BOLD, t.text)
+                    v.text("t", fit(title, room, 15.0), big)
+                    let small = font(mut v, 12.0, ui.FACE_SEMIBOLD, t.dim)
+                    v.text("b", fit(by, room, 12.0), small)
+                }
+                if !edit { buttons(s, t, k, if on { kick } else { 0.0 }, if on { s.m.knob } else { 9 }, true, mut v) }
+            }
+        }
+    }
+}
+
+// The large screen
+
+/// Backdrops of these pages are one scene each, and what is on them comes and goes by itself.
+priv fn exhibit(s: App, x: bloody.beside.Side, fresh: bool, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) -> bool {
+    let t = x.theme.clone()
+    if x.kind == "snaps" && !x.photo.is_empty() {
+        if x.open {
+            shaded(mut v, "dark", w, h, 0.0, rgb(0x08080A), rgb(0x08080A))
+            if !x.film { photo(s, x.photo, x.stuck, 0, w, h, mut v) }
+            return true
+        }
+        let (a, b) = kraft(t)
+        shaded(mut v, "kraft", w, h, 0.0, rgb(bloody.theme.mix(a, t.back, 40)), rgb(b))
+        specks(s, t, w, h, mut v)
+        let .Some(i) = s.find_art(whole_print(x.photo, x.film)) else { return true }
+        let p = s.art[i]
+        let pw = less(540.0, (h - 74.0) * p.w / p.h)
+        let ph = pw * p.h / p.w
+        let (iw, ih) = (pw * WINDOW.1, ph - pw * WINDOW.2)
+        put(mut v, "shot", w * 0.44 - pw / 2.0, (h - 40.0 - ph) / 2.0) { mut v =>
+            let enter = v.style(ui.Style { fade_enter: true, enter_dy: 26.0, rotation: if x.held > 0 { 0.0 } else { lean_of(x.photo) * 0.7 + sway(s, 7000, 0, 0.5) } })
+            v.stack("p${x.photo}", ui.Box { w: .Fixed(pw), h: .Fixed(ph), style: enter }) { mut v =>
+                print(s, mut v, "p", whole_print(x.photo, x.film), pw)
+                put(mut v, "in", pw * WINDOW.0, pw * WINDOW.0) { mut v =>
+                    let clip = v.style(ui.Style { clip_children: true })
+                    v.stack("c", ui.Box { w: .Fixed(iw), h: .Fixed(ih), style: clip }) { mut v => stuck_on(s, x.stuck, x.held, iw, ih, mut v) }
+                }
+                if !x.caption.is_empty() {
+                    let pt = pw * 0.044
+                    put(mut v, "words", pw * WINDOW.0, pw * WINDOW.0 + ih + pw * 0.012) { mut v => let ink = centered(mut v, pt, ui.FACE_BOLD, 0x4A4452); v.text_box("t", fit(x.caption, iw, pt), .Fixed(iw), .Hug, ink); v.describe_live_polite() }
+                }
+                if x.favourite { put(mut v, "heart", pw - 74.0, 3.0) { mut v => popped(mut v, 0.0, 10.0 + sway(s, 2600, 0, 6.0), 70.0) { mut v => print_soft(s, mut v, "h", HEART_ON, 70.0) } } }
+            }
+        }
+        return true
+    }
+    if x.kind == "shop" && !x.photo.is_empty() { window_(s, x, w, h, mut v); return true }
+    if x.kind == "tune" {
+        let color: u32 = 0xF0506E
+        shaded(mut v, "shade", w, h, 0.0, rgb(t.back), rgb(t.back2))
+        puddles(s, t, bloody.shell.icons.MUSIC, color, fresh, w, h, mut v)
+        let size: f32 = 250.0
+        let come = v.spring("tune in", if fresh { 0.0 } else { 1.0 }, ENTER)
+        put(mut v, "cover", 62.0 - (1.0 - come) * 60.0, 76.0 + sway(s, 5200, 0, 4.0)) { mut v => sleeve(s, t, x.art, x.spins, size, mut v) }
+        if x.spins { notes(s, 62.0 + size * 1.34, 150.0, 40.0, if t.dark { bloody.theme.mix(color, 0xFFFFFF, 110) } else { color }, mut v) }
+        return true
+    }
+    false
+}
+
+/// Flecks in the paper.
+priv fn specks(s: App, t: bloody.theme.Theme, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let _ = s
+    let ink = faint(if t.dark { 0xFFE7C2 } else { 0x7A5426 }, 0.13)
+    v.canvas("specks", ui.Size.new(w, h)) { mut c, _ =>
+        let n: u64 = 7
+        for _ in 0..70 {
+            n = (n * 48271) % 2147483647
+            let (x, y, a) = ((n % 997).to_f32() / 997.0 * w, (n / 997 % 991).to_f32() / 991.0 * h, (n % 63).to_f32() / 10.0)
+            c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 6.0 * std.f32.cos(a), y + 6.0 * std.f32.sin(a)), ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND })
+        }
+    }
+}
+
+const PARTS: [(str, str, str); 7] = [("wallpapers", "Wallpaper", bloody.shell.icons.PICTURE), ("icons", "Icons", bloody.shell.icons.PAD), ("sounds", "Sounds", bloody.shell.icons.SOUND), ("music", "Music", bloody.shell.icons.MUSIC)
+    ("frames", "Frames", bloody.shell.icons.LAYOUT), ("fonts", "Fonts", bloody.shell.icons.PEN), ("overlays", "Overlay", bloody.shell.icons.STICKER)]
+
+/// What a theme brings along, in a word and a picture. The names of the shop's own folders vary a little.
+priv fn part_of(name: str) -> (str, str) {
+    let low = std.text.lower(name)
+    for p in PARTS { let stem = std.text.show(p.0[..p.0.len() - 1]); if low.contains(stem) { return (p.1.clone(), p.2.clone()) } }
+    ("", "")
+}
+
+/// The buddy in the colours of the theme in the window.
+priv fn dressed(x: bloody.beside.Side) -> bloody.theme.Theme {
+    let t = x.theme.clone()
+    if x.swatch.len() == 6 { t.panel = x.swatch[2]; t.text = x.swatch[3]; t.accent = x.swatch[4]; t.accent2 = x.swatch[5]; t.back = x.swatch[0]; t.back2 = x.swatch[1] }
+    t
+}
+
+/// A shop window with a theme in it, painted in that theme's own colours.
+priv fn window_(s: App, x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    let wears = dressed(x)
+    let (a, b) = if x.swatch.len() == 6 { (x.swatch[0], x.swatch[1]) } else { (t.back, t.back2) }
+    let enter = v.style(ui.Style { fade_enter: true })
+    v.stack("wall${x.photo}", ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
+        shaded(mut v, "wall", w, h, 0.0, rgb(bloody.theme.mix(a, wears.accent, 40)), rgb(bloody.theme.mix(b, wears.accent2, 70)))
+    }
+    let size: f32 = 520.0
+    put(mut v, "show", 26.0, 74.0) { mut v =>
+        let up = v.style(ui.Style { fade_enter: true, enter_dy: 22.0, rotation: sway(s, 6400, 0, 0.7), anchor_y: 0.0 })
+        v.stack("p${x.photo}", ui.Box { w: .Fixed(size), h: .Fixed(size * 0.5925), style: up }) { mut v =>
+            let white = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: 22.0, shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.38 })
+            v.stack("card", ui.Box { w: .Fixed(size), h: .Fixed(size * 0.5925), style: white }) { mut v =>
+                put(mut v, "in", 10.0, 10.0) { mut v =>
+                    let clip = v.style(ui.Style { radius: 14.0, clip_children: true })
+                    let (iw, ih) = (size - 20.0, size * 0.5925 - 20.0)
+                    v.stack("c", ui.Box { w: .Fixed(iw), h: .Fixed(ih), style: clip }) { mut v =>
+                        shaded(mut v, "g", iw, ih, 0.0, rgb(a), rgb(b))
+                        if s.find_art(x.photo) is .Some(i) { fill(mut v, "p", s.art[i], iw, ih, 1.0, true) }
+                    }
+                }
+            }
+            if !x.badge.is_empty() { put(mut v, "badge", size - 82.0, -22.0) { mut v => popped(mut v, 0.0, sway(s, 3000, 0, 5.0), 88.0) { mut v => print_soft(s, mut v, "p", if x.badge == "on" { "s:solid_star:12" } else { "s:checkmark:8" }, 88.0) } } }
+            if x.part > 0 {
+                let part = v.spring("part", (x.part - 1).to_f32() / 100.0, GLIDE)
+                put(mut v, "part", 40.0, size * 0.5925 - 62.0) { mut v => gauge(wears, part, size - 80.0, 34.0, "${x.caption}  ·  ${x.part - 1}%", mut v) }
+            }
+        }
+    }
+    awning(wears, w, mut v)
+    let left = 26.0 + size + 22.0
+    let room = w - left - 16.0
+    put(mut v, "tag", left, 74.0) { mut v =>
+        let st = card(mut v, t, 22.0)
+        v.col("c", ui.Box { w: .Fixed(room), h: .Hug, gap: 5.0, pad: ui.Insets.xy(18.0, 14.0), style: st }) { mut v =>
+            let inner = room - 36.0
+            let two = reach(x.title, 23.0) > inner
+            let big = font(mut v, if two { 19.0 } else { 23.0 }, ui.FACE_BOLD, t.text)
+            v.text_box("t", fit(x.title, inner * if two { 1.8 } else { 1.0 }, if two { 19.0 } else { 23.0 }), .Fixed(inner), .Hug, big)
+            v.describe_heading()
+            let small = font(mut v, 15.0, ui.FACE_SEMIBOLD, t.dim)
+            if !x.platform.is_empty() { v.text("by", fit("by ${x.platform}", inner, 15.0), small) }
+            v.row("stats", ui.Box { w: .Hug, h: .Fixed(26.0), gap: 6.0, align: .Center }) { mut v =>
+                for i in 0..std.num.min<u64>(x.facts.len(), 2) {
+                    icon(mut v, "i$i", if i == 0 { bloody.shell.icons.DOWN } else { bloody.shell.icons.HEART }, 17.0, if i == 0 { strong(t) } else { 0xF0506E })
+                    let ink = font(mut v, 15.0, ui.FACE_BOLD, t.text)
+                    v.text("n$i", "${x.facts[i].1}  ", ink)
+                }
+            }
+            v.row("colours", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center }) { mut v =>
+                for i in 0..x.swatch.len() {
+                    let dot = v.style(ui.Style { bg: .Some(rgb(x.swatch[i])), radius: 13.0, border_w: 2.5, border: .Some(rgb(0xFFFFFF)), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.35 })
+                    v.col("d$i", ui.Box { w: .Fixed(21.0), h: .Fixed(26.0) }) { mut v => v.rect("c", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), style: dot }) }
+                }
+            }
+            let said: Vec<str> = []
+            for f in x.facts { let (name, _) = part_of(f.0); if f.1.is_empty() && !name.is_empty() && !said.contains(name) { said.push(name) } }
+            // Two to a row, and as many rows as there is room for.
+            for r in 0..3u64 {
+                if r * 2 >= said.len() { break }
+                v.row("parts$r", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 8.0, align: .Center }) { mut v =>
+                    for i in r * 2..std.num.min<u64>(r * 2 + 2, said.len()) {
+                        v.row("p$i", ui.Box { w: .Fixed((inner - 8.0) / 2.0), h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            icon(mut v, "i", part_icon(said[i]), 16.0, strong(t))
+                            let ink = font(mut v, 14.0, ui.FACE_SEMIBOLD, t.text)
+                            v.text("t", said[i], ink)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // It tries on whatever is in the window.
+    if !x.mood.is_empty() { put(mut v, "who", left + room / 2.0 - 50.0, h - 56.0 - 116.0) { mut v => mascot(s, mut v, wears, x.mood, 124.0, (-0.8, -0.5)) } }
+}
+priv fn part_icon(name: str) -> str { for p in PARTS { if p.1 == name { return p.2.clone() } }; bloody.shell.icons.STAR }
+
+/// Stripes over the window, scalloped at the end.
+priv fn awning(t: bloody.theme.Theme, w: f32, mut v: ui.View<bloody.model.Msg>) {
+    let n: u64 = 16
+    let each = w / n.to_f32()
+    v.row("awning", ui.Box { w: .Fixed(w), h: .Fixed(58.0) }) { mut v =>
+        for i in 0..n {
+            let (top_, low_) = if i % 2 == 0 { (t.accent, t.accent2) } else { (0xFFFFFFu32, 0xF1EEE8u32) }
+            let st = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: each / 2.0, bl: each / 2.0 }), gradient: .Some(ui.Gradient { from: rgb(top_), to: rgb(low_), vertical: true }), shadow_blur: 6.0, shadow_dy: 3.0, shadow_alpha: 0.26 })
+            v.stack_ix(i, ui.Box { w: .Fixed(each), h: .Fixed(50.0) }) { mut v => v.rect("s", ui.Box { w: .Fixed(each), h: .Fixed(50.0), style: st }) }
+        }
+    }
+}
+
+/// The words that go with these pages.
+priv fn exhibit_words(s: App, x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    if x.kind == "snaps" {
+        if !x.open { put(mut v, "chips", 14.0, h - 58.0) { mut v => v.row("r", ui.Box { w: .Hug, h: .Fixed(46.0), align: .Center }) { mut v => pill(bloody.shell.icons.CAMERA, x.platform, 0x7DB9FF, 0x4287EE, mut v) } } }
+        if !x.open && !x.mood.is_empty() { put(mut v, "who", w - 172.0, h - 214.0) { mut v => mascot(s, mut v, t, x.mood, 150.0, (-0.9, -0.2)) } }
+    }
+    if x.kind == "shop" && !x.note.is_empty() {
+        put(mut v, "about", 26.0, 74.0 + 308.0 + 10.0) { mut v =>
+            let st = card(mut v, t, 16.0)
+            v.col("c", ui.Box { w: .Fixed(520.0), h: .Fixed(62.0), justify: .Center, pad: ui.Insets.xy(16.0, 4.0), style: st }) { mut v =>
+                let ink = font(mut v, 14.0, ui.FACE_SEMIBOLD, t.text)
+                v.text_box("t", fit(x.note, 488.0 * 1.85, 14.0), .Fixed(488.0), .Hug, ink)
+            }
+        }
+    }
+    if x.kind == "tune" {
+        let left: f32 = 470.0
+        let room = w - left - 26.0
+        put(mut v, "tune", left, 172.0) { mut v =>
+            let st = card(mut v, t, 22.0)
+            v.col("c", ui.Box { w: .Fixed(room), h: .Fixed(112.0), gap: 3.0, justify: .Center, pad: ui.Insets.xy(22.0, 0.0), style: st }) { mut v =>
+                let two = reach(x.title, 25.0) > room - 44.0
+                let big = font(mut v, if two { 20.0 } else { 25.0 }, ui.FACE_BOLD, t.text)
+                v.text_box("t", fit(x.title, (room - 44.0) * if two { 1.8 } else { 1.0 }, if two { 20.0 } else { 25.0 }), .Fixed(room - 44.0), .Hug, big)
+                v.describe_heading()
+                let small = font(mut v, 17.0, ui.FACE_SEMIBOLD, t.dim)
+                v.text("b", fit(x.note, room - 44.0, 17.0), small)
+            }
+        }
+        // It dances on the card.
+        put(mut v, "who", left + room - 128.0, 172.0 - 106.0 - if x.spins && !s.quiet { more(sway(s, 560, 0, 7.0), 0.0) } else { 0.0 }) { mut v => mascot(s, mut v, t, x.mood, 116.0, (-0.6, 0.6)) }
+    }
+}
+
+// The telly
+
+/// Where a video goes, in dp.
+@derive(Copy, Eq) pub struct Tube { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub round: f32 }
+
+pub struct Shape { pub path: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+pub struct Reel { pub path: str, pub at: Tube, pub sound: bool, pub ready: bool }
+
+/// How long the selection rests before the telly comes on, and how long that takes to get its shape.
+const PATIENCE: u64 = 1300
+const WARM: u64 = 620
+
+/// The video that belongs on the screen now, if any.
+pub fn App.reel(s: App) -> Option<Reel> {
+    let x = s.side
+    if !s.second || x.playing || x.now == 0 { return .None }
+    let (w, h) = (s.m.width, s.m.height)
+    // A recording from the scrapbook, as large as it goes.
+    if x.kind == "snaps" && x.open && x.film {
+        let (fw, fh) = s.shape(x.photo)
+        let k = less(w / fw, h / fh)
+        return .Some(Reel { path: x.photo.clone(), at: Tube { x: (w - fw * k) / 2.0, y: (h - fh * k) / 2.0, w: fw * k, h: fh * k, round: 0.0 }, sound: true, ready: s.warm(x.photo) })
+    }
+    if x.key.is_empty() || x.path.is_empty() || s.about.video.is_empty() || s.dud == s.about.video { return .None }
+    if x.peek == 2 { return .Some(Reel { path: s.about.video.clone(), at: s.slot(), sound: x.films == 2, ready: s.warm(s.about.video) }) }
+    if x.peek > 0 || x.films == 0 || !s.awake || s.ms < s.turned + PATIENCE { return .None }
+    .Some(Reel { path: s.about.video.clone(), at: s.tube(), sound: x.films == 2, ready: s.warm(s.about.video) })
+}
+
+/// The shape of a video, once that is known.
+priv fn App.shape(s: App, path: str) -> (f32, f32) { if s.film.path == path && s.film.w > 0.0 && s.film.h > 0.0 { (s.film.w, s.film.h) } else { (16.0, 9.0) } }
+priv fn App.warm(s: App, path: str) -> bool { s.film.path == path && s.film.w > 0.0 && (s.ms > s.lit + WARM || !s.awake) }
+
+/// The glass of the telly beside a game's name.
+pub fn App.tube(s: App) -> Tube {
+    let (fw, fh) = s.shape(s.about.video)
+    let k = less(384.0 / fw, 250.0 / fh)
+    let (w, h) = (fw * k, fh * k)
+    Tube { x: s.m.width - 44.0 - w, y: 92.0 + (250.0 - h) / 2.0, w, h, round: 16.0 }
+}
+
+/// The first place on the page of pictures.
+pub fn App.slot(s: App) -> Tube {
+    let (cw, ch) = (s.m.width - PEEK_X - 14.0 - 44.0, s.m.height - 132.0 - 64.0)
+    let (fw, fh) = s.shape(s.about.video)
+    let each = (cw - 14.0) / 2.0
+    let k = less(each / fw, ch / fh)
+    Tube { x: PEEK_X + 22.0 + (each - fw * k) / 2.0, y: 66.0 + 50.0 + (ch - fh * k) / 2.0, w: fw * k, h: fh * k, round: 14.0 }
+}
+
+/// News from the player: how large the video is, or that it can't be played.
+pub fn App.film_told(mut s: App, n: cocoon.node.Node) {
+    let path = bloody.catalogue.text(n, "path")
+    if bloody.catalogue.text(n, "state") == "failed" { s.dud = path; return }
+    s.film = Shape { path, w: (std.num.parse_u64(bloody.catalogue.text(n, "w")) ?? 0).to_f32(), h: (std.num.parse_u64(bloody.catalogue.text(n, "h")) ?? 0).to_f32() }
+    s.lit = s.ms
+}
+
+/// A little television that pops in next to the game's name when that has rested for a moment.
+priv fn telly(s: App, x: bloody.beside.Side, mut v: ui.View<bloody.model.Msg>) {
+    let at = s.tube()
+    let come = v.spring("telly in", 1.0, ENTER)
+    let color = bloody.catalogue.folder_color(x.console)
+    let (tw, th) = (v.spring("tube w", at.w, OPEN), v.spring("tube h", at.h, OPEN))
+    let (cx, cy) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
+    let (rim, chin): (f32, f32) = (20.0, 34.0)
+    let (bw, bh) = (tw + rim * 2.0, th + rim + chin)
+    let (left, top_) = (cx - bw / 2.0, cy - th / 2.0 - rim)
+    let pop = v.style(ui.Style { scale: 0.8 + 0.2 * come, anchor_x: (left + bw / 2.0) / s.m.width, anchor_y: (top_ + bh) / s.m.height, fade_enter: true })
+    v.stack("telly", ui.Box { w: .Fill, h: .Fill, style: pop }) { mut v =>
+        // Its ears, cut out of white paper like everything else.
+        let base = ui.canvas.Pt.new(110.0, 62.0)
+        put(mut v, "ears", left + bw / 2.0 - 110.0, top_ - 56.0) { mut v =>
+            let wag = sway(s, 2300, 0, 3.0)
+            v.canvas("e", ui.Size.new(220.0, 64.0)) { mut c, _ =>
+                let tips = [ui.canvas.Pt.new(58.0 + wag, 12.0), ui.canvas.Pt.new(150.0 + wag, 8.0)]
+                for (wide, ink) in [(13.0f32, rgb(0xFFFFFF)), (5.0f32, rgb(0x34343C))] {
+                    for p in tips { c.line(base, p, ui.canvas.StrokeStyle { width: wide, ink, caps: ui.CAP_ROUND }); c.line(p, ui.canvas.Pt.new(p.x + 0.1, p.y), ui.canvas.StrokeStyle { width: wide + 7.0, ink, caps: ui.CAP_ROUND }) }
+                }
+            }
+        }
+        for i in 0..2u64 { put(mut v, "leg$i", left + bw * (0.2 + 0.6 * i.to_f32()) - 13.0, top_ + bh - 8.0) { mut v =>
+            let leg = v.style(ui.Style { bg: .Some(rgb(0x34343C)), radius: 7.0, border_w: 4.5, border: .Some(rgb(0xFFFFFF)) })
+            v.rect("l", ui.Box { w: .Fixed(26.0), h: .Fixed(24.0), style: leg })
+        } }
+        put(mut v, "body", left - 5.0, top_ - 5.0) { mut v =>
+            let white = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: 35.0, shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.42 })
+            v.stack("w", ui.Box { w: .Fixed(bw + 10.0), h: .Fixed(bh + 10.0), style: white }) { mut v => put(mut v, "in", 5.0, 5.0) { mut v => shaded(mut v, "c", bw, bh, 30.0, rgb(bloody.theme.mix(color, 0xFFFFFF, 90)), rgb(bloody.theme.mix(color, 0, 16))) } }
+        }
+        put(mut v, "glass", cx - tw / 2.0 - 5.0, cy - th / 2.0 - 5.0) { mut v =>
+            let dark = v.style(ui.Style { bg: .Some(rgb(0x17171C)), radius: 21.0 })
+            v.stack("g", ui.Box { w: .Fixed(tw + 10.0), h: .Fixed(th + 10.0), style: dark }) { mut v =>
+                put(mut v, "in", 5.0, 5.0) { mut v => bars_(s, tw, th, mut v) }
+            }
+        }
+        // Two knobs and a loudspeaker.
+        put(mut v, "chin", left + 24.0, top_ + rim + th + 11.0) { mut v =>
+            v.row("r", ui.Box { w: .Fixed(bw - 48.0), h: .Fixed(14.0), gap: 8.0, align: .Center }) { mut v =>
+                let slit = v.style(ui.Style { bg: .Some(faint(0x000000, 0.28)), radius: 2.0 })
+                for i in 0..5u64 { v.rect("s$i", ui.Box { w: .Fixed(4.0), h: .Fixed(14.0), style: slit }) }
+                v.col("gap", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut _v => }
+                for i in 0..2u64 {
+                    let knob = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: 7.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.3 })
+                    v.rect("k$i", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0), style: knob })
+                }
+            }
+        }
+    }
+}
+
+/// The colour bars of a station that isn't on the air yet, coming on from a line in the middle.
+priv fn bars_(s: App, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let on = v.spring("on", 1.0, ENTER)
+    // Behind a video that has come on they would only peep out at its edges.
+    let seen = s.film.w > 0.0 && s.film.path == s.about.video && s.ms > s.lit + WARM + 500
+    let tall = more(h * less(on, 1.0), 3.0)
+    let clip = v.style(ui.Style { radius: less(16.0, tall / 2.0), clip_children: true })
+    put(mut v, "bars", 0.0, (h - tall) / 2.0) { mut v =>
+        v.stack("b", ui.Box { w: .Fixed(w), h: .Fixed(tall), style: clip }) { mut v =>
+            v.row("r", ui.Box { w: .Fixed(w), h: .Fixed(tall) }) { mut v =>
+                let ink: [u32; 7] = [0xF4F1EA, 0xF7D354, 0x58CBE8, 0x5FD38A, 0xE07BC0, 0xF0506E, 0x4C6FF0]
+                for i in 0..7u64 { let st = v.style(ui.Style { bg: .Some(rgb(if seen { 0x0C0C0F } else { ink[i] })) }); v.rect("c$i", ui.Box { w: .Fixed(w / 7.0 + 0.5), h: .Fixed(tall), style: st }) }
+            }
+            // A bright line runs down over them.
+            let k = (s.ms % 1700).to_f32() / 1700.0
+            if !seen { put(mut v, "scan", 0.0, tall * k) { mut v => shaded(mut v, "l", w, 16.0, 0.0, faint(0xFFFFFF, 0.0), faint(0xFFFFFF, 0.5)) } }
+        }
+    }
+}
+
+// What all this needs printed
+
+/// For the library's own screen.
+pub fn App.pod_prints(s: App, t: bloody.theme.Theme, mut out: Vec<(str, u64)>) {
+    let m = s.m
+    match m.pod {
+        .Snaps => {
+            out.push((HEART_ON, 96))
+            out.push(("s:instant_camera:-8", 200))
+            let (first, end) = album_window(s)
+            for i in first..end {
+                out.push((cut_in(album_icon(m.snaps.albums[i]), album_color(m.snaps.albums[i])), 84))
+                if m.snaps.albums[i] is .Game(key) && m.find_game(key) is .Some(g) { out.push((m.games[g].art.clone(), 128)) }
+            }
+            for i in [bloody.shell.icons.HEART, bloody.shell.icons.OPTIONS] { out.push((cut_out(i, t), 84)) }
+            let n = m.snaps.list.len()
+            // One row more than is on screen, so that scrolling finds it ready.
+            let from = m.snaps.top * bloody.snaps.ACROSS
+            for i in from..std.num.min<u64>(from + bloody.snaps.ACROSS * (bloody.snaps.DOWN + 1), n) { out.push((small_print(s, m.snaps.all[m.snaps.list[i]]), if n <= bloody.snaps.ACROSS { 560 } else { 400 })) }
+            if m.snaps.craft is .Some(_) || m.snaps.big && !m.low() { if bloody.snaps.current(m) is .Some(x) {
+                if m.snaps.craft is .Some(_) { out.push((whole_print(x.path, x.film), 1080)) } else { out.push((x.path.clone(), 1280)) }
+                for k in m.saved.page(x.path).stuck { out.push(("s:${k.name}:0", 256)) }
+            } }
+        }
+        .Shop => {
+            for i in 0..3u64 { out.push((cut_in(SHELF_ICONS[i], SHELF_COLORS[i]), 84)) }
+            for i in [bloody.shell.icons.SEARCH, bloody.shell.icons.OPTIONS] { out.push((cut_out(i, t), 84)) }
+            for k in ["checkmark:8", "solid_star:12"] { out.push(("s:$k", 128)) }
+            if m.shop.list.is_empty() { for k in ["pixels_beret", "pixels_tilted_nap", "pixels_goggles", "pixels_bucket_hat"] { out.push(("s:$k:-8", 200)) } }
+            let from = m.shop.top * bloody.shop.ACROSS
+            for i in from..std.num.min<u64>(from + bloody.shop.ACROSS * (bloody.shop.DOWN + 1), m.shop.list.len()) { out.push(("h:${m.shop.all[m.shop.list[i]].id}", 420)) }
+        }
+        .Quick => {
+            for r in bloody.quick.ROWS { for d in r { let (which, color) = dial_look(d); out.push((cut_in(which, color), 128)); out.push((cut_in(which, bloody.theme.mix(color, 0, 40)), 128)); out.push((cut_in(which, QUIET_COLOR), 128)) } }
+            s.tune_prints(m.quick.tune.art, 340, mut out)
+        }
+        .None => {}
+    }
+}
+
+/// A cover and its record, `size` across.
+pub fn App.tune_prints(s: App, art: str, size: u64, mut out: Vec<(str, u64)>) {
+    if !art.is_empty() { out.push((art.clone(), size)); out.push(("v:$art", size)) }
+    if art.is_empty() || s.find_art("v:$art") is .None { out.push(("v:", size)); out.push(("s:music_notes:-8", 256)) }
+}
+
+/// For the large screen. False when it isn't about one of these pages.
+pub fn App.exhibit_prints(s: App, x: bloody.beside.Side, mut out: Vec<(str, u64)>) -> bool {
+    let t = x.theme.clone()
+    if x.kind == "snaps" && !x.photo.is_empty() {
+        out.push((HEART_ON, 160))
+        out.push((body_of(t), 420))
+        for k in x.stuck { out.push(("s:${k.name}:0", 400)) }
+        if x.open && !x.film { out.push((x.photo.clone(), 1600)) }
+        // Kept while it is large, so that it is there when it comes back.
+        out.push((whole_print(x.photo, x.film), 1200))
+        return true
+    }
+    if x.kind == "shop" && !x.photo.is_empty() {
+        out.push((x.photo.clone(), 1120))
+        out.push((body_of(dressed(x)), 300))
+        for k in ["checkmark:8", "solid_star:12"] { out.push(("s:$k", 200)) }
+        return true
+    }
+    if x.kind == "tune" {
+        scene_prints(mut out, bloody.shell.icons.MUSIC, 0xF0506E, t)
+        if !x.mood.is_empty() { out.push((body_of(t), 420)) }
+        s.tune_prints(x.art, 640, mut out)
+        return true
+    }
+    false
+}

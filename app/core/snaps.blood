@@ -1,0 +1,521 @@
+/// The scrapbook: every screenshot and recording on the device, sorted by the game that was running, to look at, write on,
+/// put stickers on and share. The files themselves are never changed.
+namespace bloody.snaps
+
+/// A picture or a film, and the game it is of, or empty.
+pub struct Shot { pub path: str, pub at: u64, pub film: bool, pub key: str = "" }
+
+/// Which of them are on show.
+@derive(Eq) pub enum Album { All, Loved, Films, Game(str), Loose }
+
+/// A sticker being put on a picture. `at` is the one in hand, and `was` where it was before, unless it is new.
+pub struct Craft { pub at: Option<u64> = .None, pub was: Option<bloody.store.Stuck> = .None }
+
+pub struct Book {
+    pub all: Vec<Shot> = []
+    pub albums: Vec<Album> = [.All]
+    pub album: Album = .All
+    /// Those of the album, as positions in `all`, the newest first.
+    pub list: Vec<u64> = []
+    pub sel: u64 = 0
+    /// The first row on screen.
+    pub top: u64 = 0
+    /// The picture fills the large screen, or the film plays there.
+    pub big: bool = false
+    pub craft: Option<Craft> = .None
+    /// The folders have been looked through.
+    pub read: bool = false
+}
+
+@derive(Eq) pub enum Do {
+    Look, Love, Options, Decorate, Paste(str), Write, Share, Pin, Tie, TieTo(str), Film, SureToss, Toss
+}
+
+/// Pictures across and down the page.
+pub const ACROSS: u64 = 4
+pub const DOWN: u64 = 2
+/// How large a sticker can be, in thousandths of the picture's width.
+const SIZES: [u64; 4] = [90, 140, 210, 320]
+
+const HOME: str = "/storage/emulated/0"
+/// Where Android, its screen recorder and RetroArch leave them.
+const PLACES: [str; 8] = ["Pictures/Screenshots", "DCIM/Screenshots", "RetroArch/screenshots", "Movies", "Movies/Screenrecords", "DCIM/ScreenRecorder", "DCIM/Screen recordings", "DCIM/ScreenRecordings"]
+
+/// Every picture there is, the newest first.
+pub fn find() -> Vec<Shot> needs { std.sys.Fs } {
+    let out: Vec<Shot> = []
+    for place in PLACES {
+        for e in std.sys.Fs.list("$HOME/$place") catch { _ => [] } {
+            if !(e.kind is .File) || e.name.starts_with(".") { continue }
+            let film = bloody.details.is_film(e.name)
+            // People keep real films there too.
+            let low = std.text.lower(e.name)
+            if place == "Movies" && !(low.contains("screen") || low.contains("record")) { continue }
+            if !film && !bloody.library.is_picture(e.name) { continue }
+            let path = "$HOME/$place/${e.name}"
+            let s = std.sys.Fs.stat(path) catch { _ => continue }
+            if s.len == 0 { continue }
+            out.push(Shot { path, at: (std.num.max<i64>(s.modified.ns, 0) / 1000000000).to_u64(), film })
+        }
+    }
+    out.sort_by { a, b => if a.at == b.at { b.path.cmp(a.path) } else { b.at.cmp(a.at) } }
+    out
+}
+
+/// Says which game each picture is of: the one it was put with, the one RetroArch named it after, or the one that was running.
+pub fn sort(mut m: bloody.model.Model) {
+    for i in 0..m.snaps.all.len() {
+        let s = m.snaps.all[i]
+        let put_with = m.saved.page(s.path).key
+        let key = if put_with == "-" { "" } else if !put_with.is_empty() { put_with } else { named(m, s.path) }
+        if key.is_empty() && put_with.is_empty() { key = m.saved.played_at(s.at) }
+        m.snaps.all[i].key = key
+    }
+    let albums: Vec<Album> = [.All]
+    let games: Vec<str> = []
+    let (loved, films, loose) = (false, false, false)
+    for s in m.snaps.all {
+        if m.saved.page(s.path).loved { loved = true }
+        if s.film { films = true }
+        if s.key.is_empty() { loose = true } else if !games.contains(s.key) { games.push(s.key.clone()) }
+    }
+    if loved { albums.push(.Loved) }
+    for g in games { albums.push(.Game(g.clone())) }
+    if films { albums.push(.Films) }
+    if loose && !games.is_empty() { albums.push(.Loose) }
+    if !albums.contains(m.snaps.album) { m.snaps.album = .All }
+    m.snaps.albums = move albums
+    fill(mut m)
+}
+
+/// The game whose file a picture is called after, as RetroArch does: "Game-261229-101112.png".
+priv fn named(m: bloody.model.Model, path: str) -> str {
+    if !path.contains("/RetroArch/") { return "" }
+    let .Some(cut) = bloody.catalogue.seek_last(path, "/") else { return "" }
+    let file = std.text.show(path[cut + 1..])
+    for g in m.games { if std.text.lower(file).starts_with("${bloody.library.stem(g.file)}-") { return g.key.clone() } }
+    ""
+}
+
+/// Works out what the album holds, and stays at the same picture if it is still there.
+priv fn fill(mut m: bloody.model.Model) {
+    let held = if current(m) is .Some(s) { s.path.clone() } else { "" }
+    let list: Vec<u64> = []
+    for i in 0..m.snaps.all.len() {
+        let s = m.snaps.all[i]
+        let there = match m.snaps.album {
+            .All => true, .Loved => m.saved.page(s.path).loved, .Films => s.film, .Game(key) => s.key == key, .Loose => s.key.is_empty()
+        }
+        if there { list.push(i) }
+    }
+    m.snaps.list = move list
+    let n = m.snaps.list.len()
+    m.snaps.sel = std.num.min<u64>(m.snaps.sel, std.num.max<u64>(n, 1) - 1)
+    for i in 0..n { if m.snaps.all[m.snaps.list[i]].path == held { m.snaps.sel = i } }
+    settle(mut m)
+}
+
+pub fn settle(mut m: bloody.model.Model) {
+    let line = m.snaps.sel / ACROSS
+    if line < m.snaps.top { m.snaps.top = line } else if line >= m.snaps.top + DOWN { m.snaps.top = line + 1 - DOWN }
+    let rows = (m.snaps.list.len() + ACROSS - 1) / ACROSS
+    if m.snaps.top + DOWN > rows { m.snaps.top = if rows > DOWN { rows - DOWN } else { 0 } }
+}
+
+/// The picture that is selected.
+pub fn current(m: bloody.model.Model) -> Option<Shot> {
+    if m.snaps.sel >= m.snaps.list.len() || m.snaps.list[m.snaps.sel] >= m.snaps.all.len() { return .None }
+    .Some(m.snaps.all[m.snaps.list[m.snaps.sel]].clone())
+}
+
+pub fn title_of(m: bloody.model.Model, key: str) -> str { if m.find_game(key) is .Some(g) { m.games[g].title.clone() } else { "" } }
+
+pub fn album_name(m: bloody.model.Model, a: Album) -> str {
+    match a {
+        .All => "Everything", .Loved => "Favourites", .Films => "Recordings", .Loose => "Loose ends"
+        .Game(key) => { let t = title_of(m, key); if t.is_empty() { "A game that left" } else { t } }
+    }
+}
+
+/// What is written under a picture: the person's words, or the game's name.
+pub fn caption(m: bloody.model.Model, s: Shot) -> str {
+    let note = m.saved.page(s.path).note
+    if !note.is_empty() { note } else { title_of(m, s.key) }
+}
+
+/// When it was taken: "Today, 2:27 AM", or a date.
+pub fn when(m: bloody.model.Model, at: u64) -> str {
+    let (day, today) = (bloody.store.day_of(at, m.tz), bloody.store.day_of(m.now, m.tz))
+    let name = if day == today { "Today" } else if day + 1 == today { "Yesterday" } else { bloody.store.date(day, m.month_first) }
+    "$name, ${bloody.store.clock(at, m.tz, m.half)}"
+}
+
+/// For the widget: the favourites, or else the latest.
+pub fn best(m: bloody.model.Model) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..m.snaps.all.len() { if out.len() < 12 && m.saved.page(m.snaps.all[i].path).loved { out.push(i) } }
+    if out.len() < 3 { for i in 0..m.snaps.all.len() { if out.len() < 6 && !out.contains(i) { out.push(i) } } }
+    out
+}
+
+pub fn open(mut m: bloody.model.Model) {
+    m.menus.clear()
+    m.pod = .Snaps
+    m.snaps.big = false
+    m.snaps.craft = .None
+    m.wants.push(.Snaps)
+}
+
+/// Opens the pictures of one game.
+pub fn open_of(mut m: bloody.model.Model, key: str) {
+    open(mut m)
+    m.snaps.album = .Game(key.clone())
+    m.snaps.sel = 0
+    sort(mut m)
+}
+
+/// Puts back everything a press on the page may change by itself, when the pictures were looked through again.
+pub fn found(mut m: bloody.model.Model, move all: Vec<Shot>) {
+    m.snaps.all = move all
+    m.snaps.read = true
+    sort(mut m)
+}
+
+pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
+    if m.snaps.craft is .Some(_) { decorate(mut m, b); return }
+    let n = m.snaps.list.len()
+    let at = m.snaps.sel
+    match b {
+        .Left => if at > 0 { m.snaps.sel = at - 1 }
+        .Right => if at + 1 < n { m.snaps.sel = at + 1 }
+        .Up => if at >= ACROSS { m.snaps.sel = at - ACROSS }
+        .Down => if at + ACROSS < n { m.snaps.sel = at + ACROSS } else if n > 0 && at / ACROSS < (n - 1) / ACROSS { m.snaps.sel = n - 1 }
+        .Prev => turn(mut m, m.snaps.albums.len() - 1)
+        .Next => turn(mut m, 1)
+        .Accept | .Info => act(mut m, .Look)
+        .Arrange => act(mut m, .Love)
+        .Mark | .Menu => act(mut m, .Options)
+        .Back => if m.snaps.big { m.snaps.big = false } else { m.leave() }
+    }
+    settle(mut m)
+}
+
+/// Goes `by` albums along, round and round.
+priv fn turn(mut m: bloody.model.Model, by: u64) {
+    let n = m.snaps.albums.len()
+    let at = m.snaps.albums.index_of(m.snaps.album) ?? 0
+    choose(mut m, (at + by) % n)
+}
+
+pub fn choose(mut m: bloody.model.Model, album: u64) {
+    if album >= m.snaps.albums.len() || m.snaps.albums[album] == m.snaps.album { return }
+    m.snaps.album = m.snaps.albums[album].clone()
+    m.snaps.list = []
+    m.snaps.sel = 0
+    m.snaps.top = 0
+    m.snaps.big = false
+    fill(mut m)
+}
+
+/// A tap on a picture selects it, and one on the selected picture shows it large.
+pub fn touch(mut m: bloody.model.Model, at: u64) {
+    if at >= m.snaps.list.len() { return }
+    if at == m.snaps.sel { act(mut m, .Look) } else { m.snaps.sel = at }
+}
+
+pub fn act(mut m: bloody.model.Model, d: Do) {
+    let .Some(s) = current(m) else { return }
+    let page = m.saved.page(s.path)
+    match d {
+        .Look => { m.menus.clear(); m.snaps.big = !m.snaps.big }
+        .Love => {
+            page.loved = !page.loved
+            m.saved.keep(page)
+            m.dirty = true
+            m.menus.clear()
+            sort(mut m)
+        }
+        .Options => options(mut m, s)
+        .Decorate => {
+            m.menus.clear()
+            m.snaps.big = false
+            m.snaps.craft = .Some(Craft {})
+            if page.stuck.is_empty() { stickers(mut m) }
+        }
+        .Paste(name) => {
+            m.menus.clear()
+            // Each lands a little further on, so that two never hide each other.
+            let n = page.stuck.len()
+            page.stuck.push(bloody.store.Stuck { name: name.clone(), x: 300 + n * 230 % 500, y: 320 + n * 170 % 400, size: SIZES[2], turn: [-10i64, 8, -4, 12][n % 4] })
+            m.saved.keep(page)
+            m.snaps.craft = .Some(Craft { at: .Some(n) })
+            m.dirty = true
+        }
+        .Write => m.write("Write something under it", "caption:${s.path}", page.note)
+        .Share => {
+            m.menus.clear()
+            let stuck: Vec<cocoon.node.Node> = [.List([.Text(x.name.clone()), .Int("${x.x}"), .Int("${x.y}"), .Int("${x.size}"), .Int("${x.turn}")]) for x in page.stuck]
+            m.out.push(.Map([bloody.model.pair("do", .Text("share")), bloody.model.pair("path", .Text(s.path.clone())), bloody.model.pair("film", .Bool(s.film))
+                bloody.model.pair("note", .Text(page.note.clone())), bloody.model.pair("title", .Text(title_of(m, s.key))), bloody.model.pair("stuck", .List(stuck))]))
+            m.toast = "Wrapping it up"
+        }
+        .Pin => { m.menus.clear(); m.place(.Picture(s.path.clone())) }
+        .Tie => {
+            let rows: Vec<bloody.model.Row> = [bloody.model.row("No game", "", .Snap(.TieTo("-")))]
+            for g in m.latest(m.games.len()) { rows.push(bloody.model.row(m.games[g].title, if m.games[g].key == s.key { "Now" } else { "" }, .Snap(.TieTo(m.games[g].key.clone())))) }
+            m.show_menu("Which game is it of?", move rows)
+        }
+        .TieTo(key) => {
+            page.key = key.clone()
+            m.saved.keep(page)
+            m.dirty = true
+            m.menus.clear()
+            m.toast = if key == "-" { "It stands on its own now" } else { "Put with ${title_of(m, key)}" }
+            sort(mut m)
+        }
+        .Film => {
+            m.menus.clear()
+            let .Some(g) = m.find_game(s.key) else { return }
+            m.wants.push(.Film { game: g, from: s.path.clone() })
+        }
+        .SureToss => m.show_menu(if s.film { "Delete this recording?" } else { "Delete this picture?" }, [bloody.model.row("Keep it", "", .Done), bloody.model.row("Delete it", "For good", .Snap(.Toss))])
+        .Toss => {
+            m.menus.clear()
+            m.snaps.big = false
+            m.wants.push(.Toss(s.path.clone()))
+        }
+    }
+}
+
+/// A picture is gone from the device.
+pub fn gone(mut m: bloody.model.Model, path: str) {
+    m.saved.keep(bloody.store.Page { path: path.clone() })
+    let pinned: bloody.board.Kind = .Picture(path.clone())
+    for b in 0..m.saved.boards.len() { m.saved.boards[b].items.retain { i => i.kind != pinned } }
+    m.dirty = true
+    m.snaps.all.retain { s => s.path != path }
+    m.toast = "Gone for good"
+    m.snaps.list = []
+    sort(mut m)
+}
+
+priv fn options(mut m: bloody.model.Model, s: Shot) {
+    let page = m.saved.page(s.path)
+    let title = title_of(m, s.key)
+    let rows: Vec<bloody.model.Row> = []
+    if s.film {
+        rows.push(bloody.model.row(if m.snaps.big { "Stop" } else { "Play it" }, "", .Snap(.Look)))
+        if !title.is_empty() { rows.push(bloody.model.row("Use as the game's video", "", .Snap(.Film))) }
+    } else {
+        rows.push(bloody.model.row("Decorate", if page.stuck.is_empty() { "With stickers" } else if page.stuck.len() == 1 { "1 sticker" } else { "${page.stuck.len()} stickers" }, .Snap(.Decorate)))
+    }
+    rows.push(bloody.model.row("Write on it", page.note, .Snap(.Write)))
+    rows.push(bloody.model.row(if page.loved { "Remove from favourites" } else { "Add to favourites" }, "", .Snap(.Love)))
+    rows.push(bloody.model.row("Share", "", .Snap(.Share)))
+    if !s.film { rows.push(bloody.model.row("Put on the home screen", "", .Snap(.Pin))) }
+    rows.push(bloody.model.row("Which game", if title.is_empty() { "None" } else { title }, .Snap(.Tie)))
+    rows.push(bloody.model.row("Delete", "", .Snap(.SureToss)))
+    m.show_menu(if title.is_empty() { when(m, s.at) } else { title }, move rows)
+}
+
+priv fn stickers(mut m: bloody.model.Model) {
+    let rows: Vec<bloody.model.Row> = []
+    for s in bloody.stickers.ALL { rows.push(bloody.model.row(bloody.stickers.name(s), s, .Snap(.Paste(s.clone())))) }
+    m.menus.push(bloody.model.Menu { title: "Pick a sticker", rows: move rows, book: true })
+}
+
+/// The sticker in hand, on its picture.
+pub fn held(m: bloody.model.Model) -> Option<bloody.store.Stuck> {
+    let .Some(c) = m.snaps.craft else { return .None }
+    let .Some(at) = c.at else { return .None }
+    let .Some(s) = current(m) else { return .None }
+    let page = m.saved.page(s.path)
+    if at < page.stuck.len() { .Some(page.stuck[at].clone()) } else { .None }
+}
+
+priv fn hold(mut m: bloody.model.Model, x: bloody.store.Stuck) {
+    let .Some(c) = m.snaps.craft else { return }
+    let .Some(at) = c.at else { return }
+    let .Some(s) = current(m) else { return }
+    let page = m.saved.page(s.path)
+    if at < page.stuck.len() { page.stuck[at] = x.clone(); m.saved.keep(page); m.dirty = true }
+}
+
+/// Buttons while a picture is being decorated.
+priv fn decorate(mut m: bloody.model.Model, b: bloody.model.Button) {
+    let .Some(s) = current(m) else { m.snaps.craft = .None; return }
+    let page = m.saved.page(s.path)
+    let n = page.stuck.len()
+    if held(m) is .Some(x) {
+        let was = if m.snaps.craft is .Some(c) { c.was.clone() } else { Option<bloody.store.Stuck>.None }
+        match b {
+            .Left => x.x = std.num.max<u64>(x.x, 20) - 20, .Right => x.x = std.num.min<u64>(x.x + 20, 1000)
+            .Up => x.y = std.num.max<u64>(x.y, 35) - 35, .Down => x.y = std.num.min<u64>(x.y + 35, 1000)
+            .Prev => x.turn = if x.turn <= -170 { 180 } else { x.turn - 10 }, .Next => x.turn = if x.turn >= 180 { -170 } else { x.turn + 10 }
+            .Arrange => {
+                let to = SIZES[0]
+                for i in 0..SIZES.len() - 1 { if x.size == SIZES[i] { to = SIZES[i + 1] } }
+                x.size = to
+            }
+            .Accept | .Menu => { m.snaps.craft = .Some(Craft {}); return }
+            // Back to where it was, or off again if it is new.
+            .Back => { if was is .Some(w) { hold(mut m, w); m.snaps.craft = .Some(Craft {}) } else { peel(mut m) }; return }
+            .Mark => { peel(mut m); return }
+            _ => return
+        }
+        hold(mut m, x)
+        return
+    }
+    match b {
+        .Accept => stickers(mut m)
+        .Arrange => if n > 0 { lift(mut m, n - 1) }
+        .Mark => if n > 0 { lift(mut m, n - 1); peel(mut m) }
+        .Back | .Menu => m.snaps.craft = .None
+        _ => {}
+    }
+}
+
+priv fn lift(mut m: bloody.model.Model, at: u64) {
+    let .Some(s) = current(m) else { return }
+    let page = m.saved.page(s.path)
+    // The one in hand lies on top of the others.
+    if at >= page.stuck.len() { return }
+    let x = page.stuck[at].clone()
+    let _ = try page.stuck.remove(at)
+    page.stuck.push(x.clone())
+    m.snaps.craft = .Some(Craft { at: .Some(page.stuck.len() - 1), was: .Some(x) })
+    m.saved.keep(page)
+}
+
+/// Takes the sticker in hand off the picture.
+priv fn peel(mut m: bloody.model.Model) {
+    let .Some(c) = m.snaps.craft else { return }
+    let .Some(at) = c.at else { return }
+    let .Some(s) = current(m) else { return }
+    let page = m.saved.page(s.path)
+    if at < page.stuck.len() { let _ = try page.stuck.remove(at) }
+    m.saved.keep(page)
+    m.dirty = true
+    m.snaps.craft = .Some(Craft {})
+}
+
+/// A tap on the picture being decorated: puts the sticker in hand there, or picks up the one under the finger.
+/// `tall` is the picture's height in thousandths of its width.
+pub fn dab(mut m: bloody.model.Model, x: u64, y: u64, tall: u64) {
+    if held(m) is .Some(h) { h.x = x; h.y = y; hold(mut m, h); return }
+    let .Some(s) = current(m) else { return }
+    let page = m.saved.page(s.path)
+    let i = page.stuck.len()
+    while i > 0 {
+        i -= 1
+        let k = page.stuck[i]
+        let (dx, dy) = (if x > k.x { x - k.x } else { k.x - x }, (if y > k.y { y - k.y } else { k.y - y }) * tall / 1000)
+        if dx * 2 <= k.size && dy * 2 <= k.size { lift(mut m, i); return }
+    }
+    if i == 0 && page.stuck.is_empty() { stickers(mut m) }
+}
+
+priv fn shelf() -> bloody.model.Model {
+    let m = bloody.model.Model { granted: true, ready: true, scanned: true, now: 100000 }
+    m.platforms = [bloody.catalogue.Platform { id: "gba", name: "Game Boy Advance", color: 0, libretro: "", ignore: [], folders: [], players: [] }]
+    for n in ["Emerald", "Fusion"] { m.games.push(bloody.library.Game { key: "gba/$n.gba", path: "/r/gba/$n.gba", file: "$n.gba", title: n.clone(), platform: 0, art: "" }) }
+    m.saved.sessions = [bloody.store.Session { key: "gba/Emerald.gba", since: 100, until: 200 }]
+    m.refresh()
+    open(mut m)
+    let all: Vec<Shot> = [Shot { path: "/s/f.mp4", at: 900, film: true }]
+    for i in 0..9u64 { all.push(Shot { path: "/s/$i.png", at: 500 - i, film: false }) }
+    all.push(Shot { path: "/x/RetroArch/screenshots/Fusion-261229-101112.png", at: 300, film: false })
+    all.push(Shot { path: "/s/e.png", at: 150, film: false })
+    found(mut m, move all)
+    m
+}
+
+test "sorts pictures into albums by the game that was running" {
+    let m = shelf()
+    let names = [album_name(m, a) for a in m.snaps.albums]
+    assert names == ["Everything", "Fusion", "Emerald", "Recordings", "Loose ends"] && m.snaps.list.len() == 12
+    m.press(.Next)
+    assert m.snaps.list.len() == 1 && caption(m, m.snaps.all[m.snaps.list[0]]) == "Fusion"
+    m.press(.Prev)
+    m.press(.Prev)
+    assert m.snaps.album is .Loose && m.snaps.list.len() == 10
+    // Put with a game, it leaves the album, and the next one takes its place.
+    let was = m.snaps.list.len()
+    m.act(.Snap(.TieTo("gba/Emerald.gba")))
+    assert m.snaps.list.len() == was - 1 && m.toast == "Put with Emerald" && m.pod is .Snaps
+    m.act(.Snap(.Love))
+    assert m.snaps.albums[1] is .Loved && best(m).len() == 6
+}
+
+test "goes through the page row by row, and shows a picture large" {
+    let m = shelf()
+    m.press(.Down)
+    m.press(.Down)
+    assert m.snaps.sel == 8 && m.snaps.top == 1
+    m.press(.Down)
+    assert m.snaps.sel == 8
+    m.press(.Accept)
+    assert m.snaps.big
+    m.press(.Right)
+    assert m.snaps.big && m.snaps.sel == 9
+    m.press(.Back)
+    assert !m.snaps.big && m.pod is .Snaps
+    m.press(.Back)
+    assert m.pod is .None && !m.busy()
+}
+
+test "puts stickers on a picture, moves them and takes them off" {
+    let m = shelf()
+    m.press(.Right)
+    m.act(.Snap(.Decorate))
+    assert m.menus.len() == 1 && m.menus[0].book
+    m.press(.Accept)
+    let .Some(x) = held(m) else { assert false; return }
+    assert m.menus.is_empty() && x.name == bloody.stickers.ALL[0]
+    m.press(.Left)
+    m.press(.Next)
+    m.press(.Arrange)
+    m.press(.Accept)
+    let stuck = m.saved.page("/s/0.png").stuck
+    assert held(m) is .None && stuck.len() == 1 && stuck[0].x == x.x - 20 && stuck[0].turn == x.turn + 10 && stuck[0].size == SIZES[3]
+    // Picked up again and let go of, it is back in its place.
+    dab(mut m, stuck[0].x + 30, stuck[0].y, 562)
+    assert held(m) is .Some(_)
+    dab(mut m, 900, 900, 562)
+    m.press(.Back)
+    assert m.saved.page("/s/0.png").stuck[0].x == stuck[0].x && m.snaps.craft is .Some(_)
+    m.press(.Mark)
+    assert m.saved.page("/s/0.png").stuck.is_empty() && m.saved.pages.is_empty()
+    m.press(.Back)
+    assert m.snaps.craft is .None && m.pod is .Snaps
+}
+
+test "asks before a picture is deleted, and forgets everything about it" {
+    let m = shelf()
+    m.press(.Right)
+    m.act(.Snap(.Love))
+    m.press(.Mark)
+    let rows = m.menus[0].rows.len()
+    for _ in 0..rows - 1 { m.press(.Down) }
+    m.press(.Accept)
+    assert m.menus.len() == 2 && m.menus[1].at == 0
+    m.press(.Down)
+    m.wants.clear()
+    m.press(.Accept)
+    assert m.wants.len() == 1 && m.menus.is_empty()
+    gone(mut m, "/s/0.png")
+    assert m.snaps.all.len() == 11 && m.saved.pages.is_empty() && m.snaps.albums.contains(.Loved) == false
+}
+
+test "finds what Android, the recorder and RetroArch leave" {
+    provide { std.sys.MemFs } {
+        for f in ["Pictures/Screenshots/a.png", "Pictures/Screenshots/.trashed-b.png", "Pictures/Screenshots/notes.txt", "Movies/screen-20261229.mp4", "Movies/Holiday.mp4", "RetroArch/screenshots/x-1.png"] {
+            let path = "$HOME/$f"
+            let .Some(cut) = bloody.catalogue.seek_last(path, "/") else { continue }
+            std.sys.Fs.make_dir_all(std.text.show(path[..cut])) catch { _ => { assert false; return } }
+            std.sys.Fs.write(path, std.bytes.of_str("x")) catch { _ => { assert false; return } }
+        }
+        let all = find()
+        assert all.len() == 3 && all.any { s => s.film && s.path.ends_with("screen-20261229.mp4") }
+    }
+}

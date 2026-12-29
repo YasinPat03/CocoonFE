@@ -54,6 +54,22 @@ pub struct Side {
     pub still: bool = false
     pub half: bool = false
     pub month_first: bool = false
+    /// A picture from the scrapbook or a theme's preview, whether it is a film, and what is written under it.
+    pub photo: str = ""
+    pub film: bool = false
+    pub caption: str = ""
+    pub stuck: Vec<bloody.store.Stuck> = []
+    /// The sticker in hand, plus one.
+    pub held: u64 = 0
+    /// The colours of a theme in the shop, and how much of it is here, in hundredths plus one.
+    pub swatch: Vec<u32> = []
+    pub part: u64 = 0
+    /// Pictures the person took of the game.
+    pub own: Vec<str> = []
+    /// Game videos: 0 for none, 1 without sound, 2 with it.
+    pub films: u64 = 0
+    /// Music is playing, so the record turns.
+    pub spins: bool = false
 }
 
 priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
@@ -63,6 +79,10 @@ priv fn yes(n: cocoon.node.Node, key: str) -> bool { bloody.catalogue.text(n, ke
 
 /// What the screen as a whole shows. The rows of a page of settings share one, and so do changes of mood, time and buttons.
 pub fn Side.scene(s: Side) -> str {
+    // These pages stay, and what is on them changes places by itself.
+    if s.kind == "snaps" { return if s.photo.is_empty() { "snaps/none" } else if s.open { "snaps/big" } else { "snaps" } }
+    if s.kind == "shop" { return if s.photo.is_empty() { "shop/none" } else { "shop" } }
+    if s.kind == "tune" { return "tune" }
     "${s.kind}/${s.console}/${s.key}/${if s.kind.starts_with("settings") { "" } else { s.title }}/${if s.peek > 0 { "close" } else { "" }}"
 }
 
@@ -81,6 +101,8 @@ pub fn Side.node(s: Side) -> cocoon.node.Node {
         pair("colours", .List(colours)), pair("dark", .Bool(t.dark)), words("wall", t.top), words("icons", t.icons), words("frames", t.frames)
         words("kind", s.kind), pair("peek", .Int("${s.peek}")), pair("week", .List([.Int("$x") for x in s.week])), pair("plays", .Int("${s.plays}"))
         words("file", s.file), words("sticker", s.sticker), words("badge", s.badge), words("mood", s.mood), pair("alone", .Bool(s.alone)), pair("still", .Bool(s.still)), pair("half", .Bool(s.half)), pair("month", .Bool(s.month_first)),
+        words("photo", s.photo), pair("film", .Bool(s.film)), words("caption", s.caption), pair("stuck", bloody.store.stuck_node(s.stuck)), pair("held", .Int("${s.held}")),
+        pair("swatch", .List([.Int("$c") for c in s.swatch])), pair("part", .Int("${s.part}")), pair("own", .List([.Text(x.clone()) for x in s.own])), pair("films", .Int("${s.films}")), pair("spins", .Bool(s.spins)),
     ])
 }
 
@@ -95,7 +117,10 @@ pub fn read(n: cocoon.node.Node) -> Side {
         battery: number(n, "battery"), charging: yes(n, "charging"), online: yes(n, "online"), games: number(n, "games")
         kind: bloody.catalogue.text(n, "kind"), peek: number(n, "peek"), plays: number(n, "plays"), file: bloody.catalogue.text(n, "file")
         sticker: bloody.catalogue.text(n, "sticker"), badge: bloody.catalogue.text(n, "badge"), mood: bloody.catalogue.text(n, "mood"), alone: yes(n, "alone"), still: yes(n, "still"), half: yes(n, "half"), month_first: yes(n, "month")
+        photo: bloody.catalogue.text(n, "photo"), film: yes(n, "film"), caption: bloody.catalogue.text(n, "caption"), stuck: bloody.store.read_stuck(n), held: number(n, "held")
+        part: number(n, "part"), films: number(n, "films"), spins: yes(n, "spins"), own: n.names_at("own")
     }
+    for x in n.items_at("swatch") { s.swatch.push((std.num.parse_u64(x.show()) ?? 0).to_u32()) }
     for x in n.items_at("week") { s.week.push(std.num.parse_u64(x.show()) ?? 0) }
     for f in n.items_at("facts") {
         let two = f.items()
@@ -119,7 +144,8 @@ pub fn read(n: cocoon.node.Node) -> Side {
 test "arrives as it was sent" {
     let s = Side { playing: true, key: "gba/a \"b\".gba", title: "A", art: "/x.png", path: "/r/gba/a.gba", root: "/r", console: "gba", platform: "Game Boy Advance"
         favourite: true, screen: "small", facts: [("Played", "5m")], note: "n", section: "All games", hints: [("A", "Play")], recent: [Small { key: "k", title: "t", art: "", console: "snes" }], since: 5, now: 65, tz: -3600
-        battery: 80, charging: true, games: 3, kind: "week", peek: 2, week: [1, 2], sticker: "crown", mood: "hehe", still: true, half: true }
+        battery: 80, charging: true, games: 3, kind: "week", peek: 2, week: [1, 2], sticker: "crown", mood: "hehe", still: true, half: true
+        photo: "/s/1.png", film: true, caption: "Us", stuck: [bloody.store.Stuck { name: "crown", x: 5, y: 6, size: 90, turn: -20 }], held: 1, swatch: [0x112233, 7], part: 41, own: ["/a"], films: 2, spins: true }
     let out = std.bytes.Bytes.new()
     cocoon.node.push_json(mut out, s.node())
     let n: cocoon.node.Node = cocoon.node.from_json(out.view_of()) catch { _ => .Null }

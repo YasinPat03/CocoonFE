@@ -1,0 +1,194 @@
+/// Quick settings: a few switches, two sliders, and the music that is playing.
+namespace bloody.quick
+
+/// What the device said last.
+@derive(Copy) pub struct Dials {
+    pub wifi: bool = false
+    pub blue: bool = false
+    /// Do Not Disturb.
+    pub hush: bool = false
+    /// Out of `loud`.
+    pub volume: u64 = 0
+    pub loud: u64 = 15
+    /// In hundredths.
+    pub light: u64 = 0
+    /// What the person allowed this app to change itself.
+    pub may_hush: bool = false
+    pub may_light: bool = false
+}
+
+/// The music playing on the device, whichever app it comes from.
+pub struct Tune {
+    pub playing: bool = false
+    pub title: str = ""
+    pub artist: str = ""
+    pub app: str = ""
+    /// A file with the cover, or empty.
+    pub art: str = ""
+    /// The person allowed this app to know what is playing. The buttons work without that.
+    pub known: bool = false
+}
+
+pub struct Quick {
+    pub dials: Dials = Dials {}
+    pub tune: Tune = Tune {}
+    pub row: u64 = 0
+    pub col: u64 = 0
+}
+
+@derive(Copy, Eq) pub enum Do { Wifi, Blue, Hush, More, Volume, Light, Before, Play, After, Names }
+
+/// Everything on the page, row by row.
+pub const ROWS: [[Do; 4]; 4] = [[.Wifi, .Blue, .Hush, .More], [.Volume, .Volume, .Volume, .Volume], [.Light, .Light, .Light, .Light], [.Before, .Play, .After, .Names]]
+
+/// How many things a row has. The last one of the music is there until the names are known.
+pub fn width(q: Quick, row: u64) -> u64 { match row { 0 => 4, 3 => if q.tune.known { 3 } else { 4 }, _ => 1 } }
+
+pub fn Quick.at(q: Quick) -> Do { ROWS[q.row][q.col] }
+
+/// What each is called, and a line about it.
+pub fn about(q: Quick, d: Do) -> (str, str) {
+    let x = q.dials
+    match d {
+        .Wifi => ("Wi-Fi", if x.wifi { "On. Android asks you to turn it off itself" } else { "Off. Android asks you to turn it on itself" })
+        .Blue => ("Bluetooth", if x.blue { "On, for pads and headphones" } else { "Off. Headphones and pads need it" })
+        .Hush => ("Do Not Disturb", if x.hush { "Shh. Nothing will ring while you play" } else { "Keeps everybody quiet while you play" })
+        .More => ("Android settings", "For everything that isn't here")
+        .Volume => ("Volume", if x.volume == 0 { "Not a sound" } else { "Left is quieter, right is louder" })
+        .Light => ("Brightness", if x.may_light { "Of the screen up here" } else { "Android wants to know if that's all right first" })
+        .Before => ("Previous song", "L1 does that too")
+        .Play => if q.tune.playing { ("Pause", "The song waits for you") } else { ("Play", "Carries on where it stopped") }
+        .After => ("Next song", "R1 does that too")
+        .Names => ("Show what's playing", "Allow it in Android, and songs get a name and a cover")
+    }
+}
+
+pub fn open(mut m: bloody.model.Model) {
+    m.menus.clear()
+    m.pod = .Quick
+    m.quick.row = 0
+    m.quick.col = 0
+    m.order("dials", [("on", "true")])
+}
+
+pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
+    let q = m.quick
+    let (row, col) = (q.row, q.col)
+    match b {
+        .Up => if row > 0 { go(mut m, row - 1, col) }
+        .Down => if row + 1 < ROWS.len() { go(mut m, row + 1, col) }
+        .Left => if width(q, row) == 1 { slide(mut m, false) } else if col > 0 { m.quick.col = col - 1 }
+        .Right => if width(q, row) == 1 { slide(mut m, true) } else if col + 1 < width(q, row) { m.quick.col = col + 1 }
+        .Accept => act(mut m, ROWS[row][col])
+        .Prev => act(mut m, .Before)
+        .Next => act(mut m, .After)
+        .Back | .Menu => m.leave()
+        _ => {}
+    }
+}
+
+/// To another row, below or above the same place.
+priv fn go(mut m: bloody.model.Model, row: u64, col: u64) {
+    let (from, to) = (width(m.quick, m.quick.row), width(m.quick, row))
+    // Off a slider it is the first switch, or the button in the middle.
+    m.quick.col = if to == 1 { 0 } else if from == 1 { if row == 3 { 1 } else { 0 } } else { std.num.min<u64>(col, to - 1) }
+    m.quick.row = row
+}
+
+priv fn slide(mut m: bloody.model.Model, up: bool) {
+    let x = m.quick.dials
+    if m.quick.row == 1 {
+        let to = if up { std.num.min<u64>(x.volume + 1, x.loud) } else { std.num.max<u64>(x.volume, 1) - 1 }
+        if to != x.volume { set(mut m, .Volume, to) }
+    } else {
+        let to = if up { std.num.min<u64>(x.light + 5, 100) } else { std.num.max<u64>(x.light, 6) - 5 }
+        if to != x.light || !x.may_light { set(mut m, .Light, to) }
+    }
+}
+
+/// Puts a slider at a value.
+pub fn set(mut m: bloody.model.Model, d: Do, to: u64) {
+    if d is .Volume { m.quick.dials.volume = to } else if m.quick.dials.may_light { m.quick.dials.light = to }
+    m.order("dial", [("what", if d is .Volume { "volume" } else { "light" }), ("to", "$to")])
+}
+
+pub fn act(mut m: bloody.model.Model, d: Do) {
+    let what = match d {
+        .Wifi => "wifi", .Blue => "blue", .Hush => "hush", .More => "more", .Before => "before", .Play => "play", .After => "after", .Names => "names"
+        // All the way down, and back up.
+        .Volume => { set(mut m, .Volume, if m.quick.dials.volume == 0 { m.quick.dials.loud / 2 } else { 0 }); return }
+        .Light => { set(mut m, .Light, if m.quick.dials.light < 50 { 100 } else { 20 }); return }
+    }
+    if d is .Play { m.quick.tune.playing = !m.quick.tune.playing }
+    m.order("dial", [("what", what)])
+}
+
+/// A tap on a switch or button.
+pub fn touch(mut m: bloody.model.Model, d: Do) {
+    for r in 0..ROWS.len() { for c in 0..width(m.quick, r) { if ROWS[r][c] == d { m.quick.row = r; m.quick.col = c } } }
+    act(mut m, d)
+}
+
+/// A tap on a slider, `part` twentieths along.
+pub fn drag(mut m: bloody.model.Model, d: Do, part: u64) {
+    m.quick.row = if d is .Volume { 1 } else { 2 }
+    m.quick.col = 0
+    set(mut m, d, if d is .Volume { (part * m.quick.dials.loud + 10) / 20 } else { std.num.max<u64>(part * 5, 1) })
+}
+
+priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
+priv fn yes(n: cocoon.node.Node, key: str) -> bool { bloody.catalogue.text(n, key) == "True" }
+
+pub fn read_dials(n: cocoon.node.Node) -> Dials {
+    Dials { wifi: yes(n, "wifi"), blue: yes(n, "blue"), hush: yes(n, "hush"), volume: number(n, "volume"), loud: std.num.max<u64>(number(n, "loud"), 1)
+        light: number(n, "light"), may_hush: yes(n, "may_hush"), may_light: yes(n, "may_light") }
+}
+
+pub fn read_tune(n: cocoon.node.Node) -> Tune {
+    Tune { playing: yes(n, "playing"), title: bloody.catalogue.text(n, "title"), artist: bloody.catalogue.text(n, "artist"), app: bloody.catalogue.text(n, "app")
+        art: bloody.catalogue.text(n, "art"), known: yes(n, "known") }
+}
+
+/// Two lines about the music: the song and who made it, or what can be said without them.
+pub fn Tune.lines(t: Tune) -> (str, str) {
+    if !t.title.is_empty() { return (t.title.clone(), if t.artist.is_empty() { t.app.clone() } else { t.artist.clone() }) }
+    if t.playing { ("Something nice", "Playing now") } else { ("All quiet", "Put something on") }
+}
+
+test "goes round the switches, sliders and music" {
+    let m = bloody.model.Model { granted: true }
+    open(mut m)
+    assert m.pod is .Quick && m.busy() && m.quick.at() is .Wifi
+    m.press(.Right)
+    m.press(.Right)
+    m.press(.Right)
+    m.press(.Right)
+    assert m.quick.at() is .More
+    m.press(.Down)
+    m.quick.dials.volume = 14
+    m.out.clear()
+    m.press(.Right)
+    m.press(.Right)
+    assert m.quick.dials.volume == 15 && m.out.len() == 1
+    m.press(.Accept)
+    assert m.quick.dials.volume == 0
+    m.press(.Down)
+    m.quick.dials.may_light = true
+    m.quick.dials.light = 3
+    m.press(.Left)
+    // Never so dark that nobody finds the way back.
+    assert m.quick.dials.light == 1
+    m.press(.Down)
+    assert m.quick.at() is .Play
+    m.press(.Right)
+    m.press(.Right)
+    assert m.quick.at() is .Names
+    m.quick.tune.known = true
+    m.press(.Up)
+    m.press(.Down)
+    assert m.quick.at() is .Play
+    drag(mut m, .Volume, 20)
+    assert m.quick.dials.volume == 15 && m.quick.row == 1
+    m.press(.Back)
+    assert m.pod is .None
+}

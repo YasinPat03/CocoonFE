@@ -10,6 +10,13 @@ pub struct Stat { pub key: str, pub plays: u64, pub secs: u64, pub last: u64 }
 pub struct Day { pub day: u64, pub key: str, pub secs: u64 }
 pub struct Choice { pub of: str, pub player: str }
 pub struct Running { pub key: str, pub since: u64 }
+/// A game that was played, from one moment to another. Pictures taken in between are of that game.
+pub struct Session { pub key: str, pub since: u64, pub until: u64 }
+/// A sticker on a picture. Its middle and size are thousandths of the picture's width and height, and it leans `turn` degrees.
+pub struct Stuck { pub name: str, pub x: u64, pub y: u64, pub size: u64, pub turn: i64 }
+/// What a person did to a picture in the scrapbook. The picture itself stays as it is. `key` is the game it was put with,
+/// "-" for none, or empty for whichever was played then.
+pub struct Page { pub path: str, pub key: str = "", pub loved: bool = false, pub note: str = "", pub stuck: Vec<Stuck> = [] }
 
 pub struct Saved {
     pub root: str = ""
@@ -44,12 +51,21 @@ pub struct Saved {
     /// The screen picked for a game's key, a platform's ID, or "" for the rest: "large" or "small".
     pub screens: Vec<Choice> = []
     pub running: Option<Running> = .None
+    /// The latest sessions, oldest first.
+    pub sessions: Vec<Session> = []
+    pub pages: Vec<Page> = []
+    /// Consoles that had their chance to be put on the home screen.
+    pub seen: Vec<str> = []
+    /// Game videos: 0 for none, 1 without sound, 2 with it.
+    pub films: u64 = 1
 }
 
 /// Sessions shorter than this were a launch that went nowhere.
 const SHORTEST: u64 = 5
 /// Longer than anyone plays: the app was gone and can't know when the game ended.
 const LONGEST: u64 = 12 * 3600
+/// Sessions kept to tell which game a picture is of.
+const SESSIONS: u64 = 400
 
 pub fn Saved.stat(s: Saved, key: str) -> Option<u64> {
     for i in 0..s.stats.len() {
@@ -60,6 +76,12 @@ pub fn Saved.stat(s: Saved, key: str) -> Option<u64> {
 
 pub fn Saved.secs(s: Saved, key: str) -> u64 { if s.stat(key) is .Some(i) { s.stats[i].secs } else { 0 } }
 pub fn Saved.last(s: Saved, key: str) -> u64 { if s.stat(key) is .Some(i) { s.stats[i].last } else { 0 } }
+
+/// The game in progress if it has only just started, or empty.
+pub fn Saved.brief(s: Saved, now: u64, away: u64) -> str {
+    let .Some(run) = s.running else { return "" }
+    if now < run.since + away + SHORTEST { run.key.clone() } else { "" }
+}
 
 /// Ends the session in progress. `away` is how long the screen was off.
 pub fn Saved.finish(mut s: Saved, now: u64, away: u64, tz: i64) {
@@ -77,6 +99,8 @@ pub fn Saved.finish(mut s: Saved, now: u64, away: u64, tz: i64) {
     s.stats[at].plays += 1
     s.stats[at].secs += secs
     s.stats[at].last = now
+    s.sessions.push(Session { key: key.clone(), since, until: now })
+    while s.sessions.len() > SESSIONS { let _ = try s.sessions.remove(0) }
     let day = day_of(now, tz)
     for i in 0..s.days.len() {
         if s.days[i].day == day && s.days[i].key == key {
@@ -85,6 +109,27 @@ pub fn Saved.finish(mut s: Saved, now: u64, away: u64, tz: i64) {
         }
     }
     s.days.push(Day { day, key, secs })
+}
+
+/// The game that was played at a moment, or empty.
+pub fn Saved.played_at(s: Saved, at: u64) -> str {
+    if s.running is .Some(r) && at >= r.since { return r.key.clone() }
+    let out = ""
+    // A picture is written a moment after it was taken.
+    for x in s.sessions { if at >= x.since && at <= x.until + 5 { out = x.key.clone() } }
+    out
+}
+
+/// What was done to a picture, if anything.
+pub fn Saved.page(s: Saved, path: str) -> Page {
+    for p in s.pages { if p.path == path { return p.clone() } }
+    Page { path: path.clone() }
+}
+
+/// Keeps what was done to a picture, or forgets it once that is nothing.
+pub fn Saved.keep(mut s: Saved, page: Page) {
+    s.pages.retain { p => p.path != page.path }
+    if page.loved || !page.key.is_empty() || !page.note.is_empty() || !page.stuck.is_empty() { s.pages.push(page.clone()) }
 }
 
 pub fn day_of(now: u64, tz: i64) -> u64 { std.num.max<i64>(now.to_i64() + tz, 0).to_u64() / 86400 }
@@ -151,6 +196,16 @@ priv fn place(i: bloody.board.Item) -> cocoon.node.Node {
         pair("w", count(i.at.w)), pair("h", count(i.at.h))])
 }
 
+pub fn stuck_node(xs: Vec<Stuck>) -> cocoon.node.Node {
+    .List([.Map([pair("name", .Text(x.name.clone())), pair("x", count(x.x)), pair("y", count(x.y)), pair("size", count(x.size)), pair("turn", .Int("${x.turn}"))]) for x in xs])
+}
+
+pub fn read_stuck(n: cocoon.node.Node) -> Vec<Stuck> {
+    [Stuck { name: bloody.catalogue.text(x, "name"), x: std.num.min<u64>(number(x, "x"), 1000), y: std.num.min<u64>(number(x, "y"), 1000)
+        size: std.num.clamp<u64>(number(x, "size"), 40, 800), turn: std.num.parse_i64(bloody.catalogue.text(x, "turn")) ?? 0 }
+        for x in n.items_at("stuck") if bloody.stickers.known(bloody.catalogue.text(x, "name"))]
+}
+
 pub fn Saved.write(s: Saved) -> Vec<u8> {
     let out: Vec<cocoon.node.Pair> = [
         pair("root", .Text(s.root.clone())),
@@ -177,6 +232,11 @@ pub fn Saved.write(s: Saved) -> Vec<u8> {
         pair("choices", .List([.Map([pair("of", .Text(c.of.clone())), pair("player", .Text(c.player.clone()))]) for c in s.choices])),
         pair("screens", .List([.Map([pair("of", .Text(c.of.clone())), pair("screen", .Text(c.player.clone()))]) for c in s.screens])),
     ]
+    out.push(pair("sessions", .List([.Map([pair("key", .Text(x.key.clone())), pair("since", count(x.since)), pair("until", count(x.until))]) for x in s.sessions])))
+    out.push(pair("pages", .List([.Map([pair("path", .Text(p.path.clone())), pair("key", .Text(p.key.clone())), pair("loved", count(if p.loved { 1 } else { 0 })),
+        pair("note", .Text(p.note.clone())), pair("stuck", stuck_node(p.stuck))]) for p in s.pages])))
+    out.push(pair("seen", words(s.seen)))
+    out.push(pair("films", count(s.films)))
     if s.running is .Some(r) {
         out.push(pair("running", .Map([pair("key", .Text(r.key.clone())), pair("since", count(r.since))])))
     }
@@ -239,6 +299,14 @@ pub fn read(bytes: [u8]) -> Option<Saved> {
         let screen = bloody.catalogue.text(c, "screen")
         if screen == "large" || screen == "small" { s.show_on(bloody.catalogue.text(c, "of"), screen) }
     }
+    for x in n.items_at("sessions") {
+        s.sessions.push(Session { key: bloody.catalogue.text(x, "key"), since: number(x, "since"), until: number(x, "until") })
+    }
+    for x in n.items_at("pages") {
+        s.keep(Page { path: bloody.catalogue.text(x, "path"), key: bloody.catalogue.text(x, "key"), loved: number(x, "loved") == 1, note: bloody.catalogue.text(x, "note"), stuck: read_stuck(x) })
+    }
+    s.seen = n.names_at("seen")
+    if n.has("films") { s.films = std.num.min<u64>(number(n, "films"), 2) }
     if n.find("running") is .Some(r) {
         s.running = .Some(Running { key: bloody.catalogue.text(r, "key"), since: number(r, "since") })
     }
@@ -298,11 +366,30 @@ test "keeps everything through a write and a read" {
     s.stick("a", "rocket")
     s.stick("b", "crown")
     s.stick("b", "")
+    s.keep(Page { path: "/s/1.png", loved: true, note: "Us \"two\"", stuck: [Stuck { name: "crown", x: 500, y: 20, size: 200, turn: -15 }] })
+    s.keep(Page { path: "/s/2.png", loved: true })
+    s.keep(Page { path: "/s/2.png" })
+    s.seen = ["gba"]
+    s.films = 2
     s.running = .Some(Running { key: "z", since: 5 })
     let bytes = s.write()
     let .Some(back) = read(bytes) else { assert false; return }
     assert back.write() == bytes && back.sticker("a") == "rocket" && back.stickers.len() == 1 && back.still && back.flip && !back.mute && back.columns == 7 && back.accent == "Sky" && back.screen("gba") == .Some("small") && back.boards[0].items.len() == 10 && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
-    assert read(b"nope") is .None
+    assert back.pages.len() == 1 && back.page("/s/1.png").stuck[0].turn == -15 && back.page("/s/1.png").note == "Us \"two\"" && !back.page("/s/2.png").loved
+    assert back.sessions.len() == 1 && back.seen == ["gba"] && back.films == 2
+    assert read(b"nope") is .None && read(b"{}") is .Some(old) && old.films == 1
+}
+
+test "a picture belongs to the game that was played when it was taken" {
+    let s = Saved {}
+    s.running = .Some(Running { key: "gba/a.gba", since: 1000 })
+    assert s.played_at(999).is_empty() && s.played_at(1500) == "gba/a.gba"
+    s.finish(1700, 0, 0)
+    s.running = .Some(Running { key: "gba/b.gba", since: 2000 })
+    s.finish(2100, 0, 0)
+    assert s.played_at(1702) == "gba/a.gba" && s.played_at(1800).is_empty() && s.played_at(2000) == "gba/b.gba"
+    for i in 0..500u64 { s.running = .Some(Running { key: "x", since: 3000 + i * 10 }); s.finish(3009 + i * 10, 0, 0) }
+    assert s.sessions.len() == SESSIONS && s.played_at(1500).is_empty()
 }
 
 
