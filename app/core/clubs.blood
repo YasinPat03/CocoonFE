@@ -1,0 +1,200 @@
+/// The clubs a person may belong to, each with a card. What is written on a card stays with Android, encrypted; this only
+/// knows whether it is there, whose it is, and whether the club let them in.
+namespace bloody.clubs
+
+@derive(Copy, Eq) pub enum Club { Cheevos, Steam, Grid, Igdb }
+
+pub const ALL: [Club; 4] = [.Cheevos, .Steam, .Grid, .Igdb]
+
+@derive(Copy, Eq) pub enum State { Out, Asking, In, Lost }
+
+pub struct Card {
+    pub state: State = .Out
+    /// Who the club says this is.
+    pub name: str = ""
+    /// Why it didn't let them in.
+    pub why: str = ""
+    /// Which of its lines are filled in.
+    pub filled: [bool; 2] = [false, false]
+}
+
+pub struct Wallet {
+    pub cards: Vec<Card> = [Card {}, Card {}, Card {}, Card {}]
+    pub sel: u64 = 0
+    /// The card in hand, and the line on it.
+    pub open: bool = false
+    pub at: u64 = 0
+}
+
+@derive(Eq) pub enum Do { Pick(u64), Line(u64), Leave, SureLeave }
+
+pub fn Club.place(c: Club) -> u64 { match c { .Cheevos => 0, .Steam => 1, .Grid => 2, .Igdb => 3 } }
+/// What the Activity calls it.
+pub fn Club.word(c: Club) -> str { match c { .Cheevos => "cheevos", .Steam => "steam", .Grid => "grid", .Igdb => "igdb" } }
+pub fn Club.name(c: Club) -> str { match c { .Cheevos => "RetroAchievements", .Steam => "Steam", .Grid => "SteamGridDB", .Igdb => "IGDB" } }
+
+/// What it is good for, in a line.
+pub fn Club.gives(c: Club) -> str {
+    match c {
+        .Cheevos => "Trophies for old games, and who is playing them"
+        .Steam => "Your Steam friends, and trophies for Steam games"
+        .Grid => "Covers, backdrops and logos drawn by players"
+        .Igdb => "Stories, pictures and how long a game takes"
+    }
+}
+
+/// Where a member goes from here, which takes the place of getting a key.
+pub fn Club.onwards(c: Club) -> (str, str) {
+    match c { .Cheevos | .Steam => ("See who's home", "Your friends there, and what they are playing"), .Grid | .Igdb => ("Look games up", "They answer along with the others from now on") }
+}
+
+/// The steps on its card: getting a key, then one or two things to fill in, then showing it at the door.
+pub fn Club.lines(c: Club) -> Vec<(str, str)> {
+    match c {
+        .Cheevos => [("Get your key", "Sign in on their site. Under Settings, Authentication, copy the web API key"), ("Username", "The name you play under"), ("Web API key", "The one you copied")]
+        .Steam => [("Get your key", "Sign in on their site and make a web API key, with any domain. It takes an account that has bought something"), ("Profile", "The link to your profile, or its name or number"), ("Web API key", "The one you copied")]
+        .Grid => [("Get your key", "Sign in on their site. The key is in your preferences, under API"), ("API key", "The one you copied")]
+        .Igdb => [("Get your key", "IGDB belongs to Twitch. Register any app there, with http://localhost as its redirect"), ("Client ID", "It is on the app's page"), ("Client secret", "Make one with New Secret, right below")]
+    }
+}
+
+pub fn Club.fields(c: Club) -> u64 { c.lines().len() - 1 }
+
+pub fn Wallet.card(w: Wallet, c: Club) -> Card { w.cards[c.place()].clone() }
+/// The club lets this person in, as far as anybody knows.
+pub fn Wallet.member(w: Wallet, c: Club) -> bool { w.cards[c.place()].state is .In }
+/// Whether a club that knew this card stopped accepting it.
+pub fn Wallet.lost(w: Wallet, c: Club) -> bool { w.card(c).state is .Lost }
+
+/// Every line of the card is filled in.
+pub fn Wallet.full(w: Wallet, c: Club) -> bool { let f = w.cards[c.place()].filled; f[0] && (c.fields() < 2 || f[1]) }
+
+pub fn open(mut m: bloody.model.Model, to: Option<Club>) {
+    m.menus.clear()
+    m.info = .None
+    m.pod = .Clubs
+    m.wallet.open = to is .Some(_)
+    if to is .Some(c) { m.wallet.sel = c.place() }
+    m.wallet.at = first(m)
+}
+
+/// Something is written on the card in hand, so there is something to wipe.
+pub fn started(m: bloody.model.Model) -> bool { let f = m.wallet.cards[m.wallet.sel].filled; f[0] || f[1] }
+
+/// The first line that still needs something.
+priv fn first(m: bloody.model.Model) -> u64 {
+    let c = ALL[m.wallet.sel]
+    let f = m.wallet.cards[m.wallet.sel].filled
+    if m.wallet.member(c) { 0 } else if !f[0] && !f[1] { 0 } else if !f[0] { 1 } else if c.fields() > 1 && !f[1] { 2 } else { c.lines().len() }
+}
+
+pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
+    if !m.wallet.open {
+        let at = m.wallet.sel
+        match b {
+            .Left => if at % 2 == 1 { m.wallet.sel = at - 1 }
+            .Right => if at % 2 == 0 { m.wallet.sel = at + 1 }
+            .Up => if at > 1 { m.wallet.sel = at - 2 }
+            .Down => if at < 2 { m.wallet.sel = at + 2 }
+            .Accept => act(mut m, .Pick(at))
+            .Back => m.leave()
+            _ => {}
+        }
+        return
+    }
+    // The last row shows the card at the door, or hands it back.
+    let n = ALL[m.wallet.sel].lines().len() + 1
+    match b {
+        .Up => m.wallet.at = (m.wallet.at + n - 1) % n
+        .Down => m.wallet.at = (m.wallet.at + 1) % n
+        .Accept => act(mut m, .Line(m.wallet.at))
+        .Back => m.wallet.open = false
+        .Mark | .Menu => if started(m) { act(mut m, .SureLeave) }
+        .Prev | .Next => { m.wallet.sel = (m.wallet.sel + if b is .Next { 1 } else { 3 }) % 4; m.wallet.at = first(m) }
+        _ => {}
+    }
+}
+
+pub fn act(mut m: bloody.model.Model, d: Do) {
+    let c = ALL[m.wallet.sel]
+    match d {
+        .Pick(i) => { if i < 4 { m.wallet.sel = i; m.wallet.open = true; m.wallet.at = first(m) } }
+        .Line(i) => {
+            m.wallet.at = i
+            let lines = c.lines()
+            if i == 0 && m.wallet.member(c) { match c { .Cheevos | .Steam => bloody.friends.open(mut m), _ => bloody.lookup.open(mut m, .None) } }
+            else if i == 0 { m.order("club", [("what", "page"), ("of", c.word())]) }
+            else if i < lines.len() { m.order("club", [("what", "fill"), ("of", c.word()), ("line", "${i - 1}"), ("title", lines[i].0.clone()), ("about", lines[i].1.clone()), ("dyes", m.dyes())]) }
+            else if m.wallet.member(c) { act(mut m, .SureLeave) }
+            else if !m.wallet.full(c) { m.toast = "Couldn't yet. Something is still empty"; m.wallet.at = first(m) }
+            else if m.wallet.cards[m.wallet.sel].state is .Asking {}
+            else { m.wallet.cards[m.wallet.sel].state = .Asking; m.order("club", [("what", "join"), ("of", c.word())]) }
+        }
+        .SureLeave => if m.wallet.member(c) { m.show_menu("Hand back this card?", [bloody.model.row("Keep it", "", .Done), bloody.model.row("Hand it back", "Wipes its key", .Club(.Leave))]) }
+            else { m.show_menu("Wipe this card?", [bloody.model.row("Keep it", "", .Done), bloody.model.row("Wipe it", "Makes it blank", .Club(.Leave))]) }
+        .Leave => {
+            m.menus.clear()
+            m.order("club", [("what", "leave"), ("of", c.word())])
+            m.wallet.cards[m.wallet.sel] = Card {}
+            m.wallet.at = 0
+            m.toast = "Wiped. Nothing is left of it here"
+            if c is .Cheevos || c is .Steam { m.prizes.sets.clear(); m.house = bloody.friends.House {} }
+        }
+    }
+}
+
+/// What the Activity knows about the cards.
+pub fn news(mut m: bloody.model.Model, n: cocoon.node.Node) {
+    for x in n.items_at("cards") {
+        for c in ALL {
+            if bloody.catalogue.text(x, "of") != c.word() { continue }
+            let was = m.wallet.cards[c.place()].state
+            let state: State = match bloody.catalogue.text(x, "state") { "in" => .In, "asking" => .Asking, "lost" => .Lost, _ => .Out }
+            let filled = x.names_at("filled")
+            m.wallet.cards[c.place()] = Card { state, name: bloody.catalogue.text(x, "name"), why: bloody.catalogue.text(x, "why"), filled: [filled.contains("0"), filled.contains("1")] }
+            if was is .Asking && state is .In {
+                m.toast = if bloody.catalogue.text(x, "name").is_empty() { "${c.name()} let you in!" } else { "Hello, ${bloody.catalogue.text(x, "name")}!" }
+                // What was asked without the card is worth asking again.
+                if c is .Cheevos || c is .Steam { m.prizes.sets.clear() }
+            } else if was is .Asking && state is .Lost { m.toast = bloody.catalogue.text(x, "why") }
+            // Those pages say so themselves.
+            else if was is .In && state is .Lost && !(m.pod is .Prizes) && !(m.pod is .Friends) { m.toast = "${c.name()} stopped accepting your card" }
+            if m.pod is .Clubs && m.wallet.open && ALL[m.wallet.sel] == c && !(state is .Asking) { m.wallet.at = first(m) }
+        }
+    }
+}
+
+test "a card is filled in, shown at the door and handed back" {
+    let m = bloody.model.Model { granted: true, ready: true, scanned: true, now: 100000 }
+    open(mut m, .None)
+    m.press(.Down)
+    m.press(.Accept)
+    assert m.wallet.open && m.wallet.sel == 2 && m.wallet.at == 0
+    m.press(.Up)
+    m.out.clear()
+    m.press(.Accept)
+    // Nothing to show yet, so it goes back to the first empty line.
+    assert m.out.is_empty() && m.wallet.at == 0
+    news(mut m, cocoon.node.from_json(b"{\"cards\":[{\"of\":\"grid\",\"state\":\"out\",\"filled\":[\"0\"]}]}") catch { _ => .Null })
+    assert m.wallet.full(.Grid) && m.wallet.at == 2 && !m.wallet.member(.Grid)
+    m.press(.Mark)
+    assert m.menus.len() == 1
+    m.press(.Back)
+    m.press(.Accept)
+    assert m.wallet.card(.Grid).state is .Asking && m.out.len() == 1
+    news(mut m, cocoon.node.from_json(b"{\"cards\":[{\"of\":\"grid\",\"state\":\"in\",\"name\":\"friend\",\"filled\":[\"0\"]}]}") catch { _ => .Null })
+    assert m.wallet.member(.Grid) && m.toast == "Hello, friend!"
+    assert m.wallet.at == 0
+    m.press(.Accept)
+    assert m.pod is .Lookup
+    open(mut m, .Some(.Grid))
+    m.press(.Up)
+    m.press(.Accept)
+    assert m.menus.len() == 1
+    m.press(.Down)
+    m.press(.Accept)
+    assert !m.wallet.member(.Grid) && m.menus.is_empty()
+    m.press(.Back)
+    m.press(.Back)
+    assert m.pod is .None
+}

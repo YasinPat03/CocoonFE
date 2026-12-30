@@ -1,0 +1,929 @@
+/// The pages for things from the internet: the card index that looks games up, the trophy cabinet, the house of friends and the
+/// membership cards, and what the large screen makes of each.
+namespace bloody.shell.view
+
+const STAMPS: [str; 6] = [bloody.shell.icons.COVER, bloody.shell.icons.WIDE_VIEW, bloody.shell.icons.LETTERS, bloody.shell.icons.BOOK, bloody.shell.icons.PICTURE, bloody.shell.icons.CLOCK]
+const STAMP_COLORS: [u32; 6] = [0xF0506E, 0x2FA3E6, 0x7C6CF5, 0x1FAF80, 0xF29A1F, 0x4C6FF0]
+pub fn stamp_icon(i: u64) -> str { STAMPS[i].clone() }
+
+const GOLD: u32 = 0xE0A01C
+const LOOK_COLOR: u32 = 0x1FAF80
+const HOUSE_COLOR: u32 = 0xE5674F
+const CLUB_ICONS: [str; 4] = [bloody.shell.icons.TROPHY, bloody.shell.icons.PEOPLE, bloody.shell.icons.COVER, bloody.shell.icons.BOOK]
+const CLUB_COLORS: [(u32, u32); 4] = [(0xF6C445, 0xD98A12), (0x5E9BE0, 0x27508F), (0x4FC3D9, 0x187C9C), (0xB08CFF, 0x6B3FD4)]
+
+/// Buttons side by side between L1 and R1.
+priv fn segments(s: App, t: bloody.theme.Theme, title: str, key: str, names: Vec<(str, str, u32)>, on: u64, msg: |u64| -> bloody.model.Msg, mut v: ui.View<bloody.model.Msg>) {
+    let (x, wide) = (after_header(title), s.m.width - after_header(title) - EDGE)
+    let each = (wide - 76.0) / names.len().to_f32()
+    put(mut v, key, x, HEAD_Y) { mut v =>
+        raised(mut v, t, "bar", ui.Box { w: .Fixed(wide), h: .Fixed(HEAD_H), align: .Center }, R_SMALL, .Row) { mut v =>
+            turner(t, "L1", "Previous", .Press(.Prev), 38.0, mut v)
+            for i in 0..names.len() {
+                v.stack("s$i", ui.Box { w: .Fixed(each), h: .Fill }) { mut v =>
+                    if on == i { put(mut v, "on", 2.0, 4.0) { mut v => shaded(mut v, "g", each - 4.0, 33.0, R_INNER, rgb(t.inset), rgb(t.inset)) } }
+                    v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                        print(s, mut v, "i", cut_in(names[i].1, names[i].2), 28.0)
+                        let ink = font(mut v, PT_BODY, if on == i { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, if on == i { t.text } else { t.dim })
+                        v.text("t", fit(names[i].0, each - 44.0, PT_BODY), ink)
+                    }
+                    if on != i { hit(mut v, names[i].0, msg(i)) }
+                }
+            }
+            turner(t, "R1", "Next", .Press(.Next), 38.0, mut v)
+        }
+    }
+}
+
+/// A button in the middle, for the only thing there is to do.
+priv fn lone(s: App, t: bloody.theme.Theme, which: str, name: str, msg: bloody.model.Msg, mut v: ui.View<bloody.model.Msg>) {
+    let wide = reach(name, PT_ROW) + 72.0
+    put(mut v, "lone", (s.m.width - wide) / 2.0, s.m.height - 80.0) { mut v =>
+        v.stack("b", ui.Box { w: .Fixed(wide), h: .Fixed(46.0) }) { mut v =>
+            shaded(mut v, "g", wide, 46.0, R_SMALL, rgb(t.accent), rgb(t.accent2))
+            v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+                icon(mut v, "i", which, 19.0, ink_on(t.accent2))
+                let ink = font(mut v, PT_ROW, ui.FACE_BOLD, ink_on(t.accent2))
+                v.text("t", name, ink)
+            }
+            hit(mut v, name, msg)
+        }
+    }
+}
+
+// The card index
+
+/// One stamp on a game's card. Those it lacks are printed places that wait for one.
+priv fn stamp_(s: App, t: bloody.theme.Theme, i: u64, how: str, size: f32, mut v: ui.View<bloody.model.Msg>) {
+    v.stack("s$i", ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        if how == "have" || how == "landed" {
+            let down = v.spring("down", 1.0, OPEN)
+            let st = v.style(ui.Style { scale: if how == "landed" { 1.7 - 0.7 * down } else { 1.0 }, rotation: [-6.0f32, 5.0, -3.0, 7.0, -5.0, 4.0][i], fade_enter: true })
+            v.stack("p", ui.Box { w: .Fixed(size), h: .Fixed(size), style: st }) { mut v => print(s, mut v, "i", cut_in(STAMPS[i], STAMP_COLORS[i]), size) }
+            return
+        }
+        let faint_ = how == "nobody" || how == "closed" || how == "off"
+        if !faint_ {
+            let beat = if how == "looking" { 1.0 + sway(s, 900, i * 150, 0.07) } else { 1.0 }
+            let st = v.style(ui.Style { bg: .Some(rgb(t.inset)), radius: size * 0.3, border_w: more(size * 0.045, 1.5), border: .Some(faint(if how == "looking" { STAMP_COLORS[i] } else { t.dim }, if how == "looking" { 0.95 } else { 0.45 })), scale: beat })
+            v.col("w", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.col("b", ui.Box { w: .Fixed(size * 0.84), h: .Fixed(size * 0.84), align: .Center, justify: .Center, style: st }) { mut v => icon(mut v, "i", STAMPS[i], size * 0.46, if how == "looking" { tint_ink(STAMP_COLORS[i], t) } else { t.dim }) }
+            }
+        } else {
+            v.col("w", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                let st = v.style(ui.Style { opacity: 0.32 })
+                v.col("b", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v => icon(mut v, "i", STAMPS[i], size * 0.42, t.dim) }
+            }
+        }
+    }
+}
+priv fn tint_ink(color: u32, t: bloody.theme.Theme) -> u32 { bloody.theme.legible(if t.dark { bloody.theme.mix(color, 0xFFFFFF, 60) } else { bloody.theme.mix(color, 0, 50) }, t.panel, t.text) }
+
+priv fn how_of(s: App, game: u64, k: bloody.lookup.Kind) -> str {
+    let m = s.m
+    let now = m.desk.busy() && m.desk.now == m.games[game].key
+    match bloody.lookup.stamp(m, game, k) {
+        .Have => if now && m.desk.landed[k.place()] { "landed" } else { "have" }
+        .Missing => if !bloody.lookup.wanted(m, k) { "off" } else if now { "looking" } else { "missing" }
+        .Nobody => "nobody", .Closed => "closed"
+    }
+}
+
+priv fn index_(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let d = s.m.desk
+    put(mut v, "back", EDGE, HEAD_Y) { mut v => header(s, t, "Look up", mut v) }
+    if d.pick is .Some(p) { pinboard(s, t, p, mut v); return }
+    segments(s, t, "Look up", "drawers", [("Missing", bloody.shell.icons.LOOK, LOOK_COLOR), ("Every game", bloody.shell.icons.ALL, 0x2FA3E6)], if d.every { 1 } else { 0 }, { i => .Lookup(.Drawer(i == 1)) }, mut v)
+    if bloody.lookup.tidy(s.m) {
+        let none = s.m.games.is_empty()
+        let more_ = bloody.lookup.helper(s.m)
+        blank(s, t, if none { "No games yet" } else { "All papers in order" }, if none { "They can be looked up once they are here." } else if more_ is .Some(c) { if c is .Igdb { "A free IGDB card adds how long games take." } else { "A free SteamGridDB card adds more covers and backdrops." } } else { "Every game has all that can be found." }, "s:sleepy_fox:6", mut v)
+        if !none { if more_ is .Some(_) { lone(s, t, bloody.shell.icons.CARD, "See the card", .Lookup(.All), mut v) } else { lone(s, t, bloody.shell.icons.ALL, "Every game", .Lookup(.All), mut v) } }
+        return
+    }
+    let n = d.list.len() + 1
+    let room = bloody.lookup.ROWS
+    let tall = (h - UNDER_HEAD - DOCK_UP - 6.0) / room.to_f32()
+    let wide = w - EDGE * 2.0
+    let end = std.num.min<u64>(d.top + room, n)
+    let kick = tap(s, mut v)
+    let enter = v.style(ui.Style { fade_enter: true, enter_dy: 12.0 })
+    v.stack("drawer${d.every}", ui.Box { w: .Fill, h: .Fill, style: enter }) { mut v =>
+        for i in d.top..end { put(mut v, "c$i", EDGE, 66.0 + (i - d.top).to_f32() * tall) { mut v =>
+            let on = i == d.sel
+            let ch = tall - 8.0
+            raised(mut v, t, "b", ui.Box { w: .Fixed(wide), h: .Fixed(ch) }, R_SMALL, .Stack) { mut v =>
+                if i == 0 { whole_row(s, t, wide, ch, if on { kick } else { 0.0 }, mut v) } else { slip(s, t, d.list[i - 1], wide, ch, if on { kick } else { 0.0 }, mut v) }
+                hit(mut v, if i == 0 { "Everything that's missing" } else { s.m.games[d.list[i - 1]].title }, .Lookup(.Row(i)))
+            }
+        } }
+    }
+    ring(s, mut v, t, EDGE, 66.0 + (d.sel - std.num.min<u64>(d.top, d.sel)).to_f32() * tall, wide, tall - 8.0, R_SMALL, RING_ROW)
+    corners(s, t, bloody.shell.icons.OPTIONS, "Choose", .Lookup(.Choose), .Lookup(.Options), mut v)
+    let words = if d.busy() { if s.m.find_game(d.now) is .Some(g) { "${s.m.games[g].title}  ·  ${d.done} of ${d.of}" } else { "${d.done} of ${d.of}" } } else if d.sel == 0 { if n == 1 { "Nothing here yet" } else if n == 2 { "1 game" } else { "${n - 1} games" } } else { "${d.sel} of ${n - 1}" }
+    footing(s, t, words, d.top > 0, end < n, mut v)
+}
+
+/// The first card of the drawer, which stands for all the others.
+priv fn whole_row(s: App, t: bloody.theme.Theme, w: f32, h: f32, kick: f32, mut v: ui.View<bloody.model.Msg>) {
+    let d = s.m.desk
+    let lack = bloody.lookup.lacking(s.m)
+    put(mut v, "i", 10.0, (h - 50.0) / 2.0) { mut v => popped(mut v, kick * 0.16, if d.busy() { sway(s, 1100, 0, 12.0) } else { kick * -8.0 }, 50.0) { mut v => print(s, mut v, "p", cut_in(bloody.shell.icons.LOOK, LOOK_COLOR), 50.0) } }
+    if d.busy() {
+        let part = v.spring("part", d.done.to_f32() / d.of.to_f32(), GLIDE)
+        put(mut v, "g", 74.0, (h - 28.0) / 2.0) { mut v => gauge(t, part, w - 74.0 - 104.0, 28.0, "${d.done} of ${d.of}", mut v) }
+        put(mut v, "stop", w - 90.0, 0.0) { mut v => v.row("r", ui.Box { w: .Fixed(80.0), h: .Fixed(h), gap: 6.0, align: .Center }) { mut v => icon(mut v, "i", bloody.shell.icons.HAND, 20.0, t.dim); let ink = font(mut v, PT_BODY, ui.FACE_BOLD, t.text); v.text("t", "Stop", ink) } }
+        return
+    }
+    put(mut v, "t", 74.0, 0.0) { mut v =>
+        v.col("c", ui.Box { w: .Fixed(w - 90.0), h: .Fixed(h), justify: .Center }) { mut v =>
+            let big = font(mut v, PT_ROW, ui.FACE_BOLD, t.text)
+            v.text("n", if lack == 0 { "All papers in order" } else { "Look everything up" }, big)
+            let small = font(mut v, PT_NOTE, ui.FACE_SEMIBOLD, t.dim)
+            v.text("a", if lack == 0 { "Covers, stories and pictures are all here" } else if lack == 1 { "1 game is missing something that somebody may have" } else { "$lack games are missing something that somebody may have" }, small)
+        }
+    }
+}
+
+/// A game's card: its cover, its name, and a stamp for each thing it has.
+priv fn slip(s: App, t: bloody.theme.Theme, game: u64, w: f32, h: f32, kick: f32, mut v: ui.View<bloody.model.Msg>) {
+    let g = s.m.games[game]
+    let p = s.m.platforms[g.platform]
+    let size: f32 = 32.0
+    let art = h - 12.0
+    put(mut v, "cover", 12.0, 6.0) { mut v => popped(mut v, kick * 0.12, 0.0, art) { mut v =>
+        let clip = v.style(ui.Style { radius: 9.0, clip_children: true })
+        v.stack("c", ui.Box { w: .Fixed(art), h: .Fixed(art), style: clip }) { mut v => front(s, g.art, g.title, p.id, art, art, mut v) }
+    } }
+    let x = 12.0 + art + 13.0
+    let room = w - x - (size + 4.0) * 6.0 - 22.0
+    put(mut v, "t", x, 0.0) { mut v =>
+        v.col("c", ui.Box { w: .Fixed(room), h: .Fixed(h), justify: .Center }) { mut v =>
+            let big = font(mut v, PT_ROW, ui.FACE_BOLD, t.text)
+            v.text("n", fit(g.title, room, PT_ROW), big)
+            let small = font(mut v, PT_SMALL, ui.FACE_SEMIBOLD, t.dim)
+            v.text("p", fit(p.name, room, PT_SMALL), small)
+        }
+    }
+    put(mut v, "stamps", w - (size + 4.0) * 6.0 - 12.0, (h - size) / 2.0) { mut v =>
+        v.row("r", ui.Box { w: .Hug, h: .Fixed(size), gap: 4.0 }) { mut v => for k in bloody.lookup.KINDS { stamp_(s, t, k.place(), how_of(s, game, k), size, mut v) } }
+    }
+}
+
+/// Pictures to choose from, pinned to a board.
+priv fn pinboard(s: App, t: bloody.theme.Theme, p: bloody.lookup.Pick, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let title = if s.m.find_game(p.key) is .Some(g) { s.m.games[g].title.clone() } else { "" }
+    put(mut v, "of", after_header("Look up"), HEAD_Y) { mut v =>
+        raised(mut v, t, "r", ui.Box { w: .Fixed(w - after_header("Look up") - EDGE), h: .Fixed(HEAD_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, R_SMALL, .Row) { mut v =>
+            print(s, mut v, "i", cut_in(STAMPS[p.kind.place()], STAMP_COLORS[p.kind.place()]), 28.0)
+            let ink = font(mut v, PT_BODY, ui.FACE_BOLD, t.text)
+            v.text("t", fit("${p.kind.name()} for $title", w - after_header("Look up") - 86.0, PT_BODY), ink)
+            v.describe_heading()
+        }
+    }
+    let n = p.list.len()
+    if n == 0 {
+        if !p.ready { blank(s, t, "Asking around", "", "s:sleepy_fox:6", mut v) }
+        else { blank(s, t, if p.why == "offline" { "This device is offline" } else if p.why.is_empty() { "Nobody has another one" } else { "Nobody answered" }, if p.why.is_empty() { "It may go by another name out there." } else { "" }, "s:sleepy_fox:6", mut v); if p.why.is_empty() { lone(s, t, bloody.shell.icons.PEN, "Tell it the name", .Press(.Accept), mut v) } else { lone(s, t, bloody.shell.icons.AGAIN, "Try again", .Press(.Accept), mut v) } }
+        return
+    }
+    put(mut v, "sheet", EDGE, UNDER_HEAD) { mut v => paper(t, w - EDGE * 2.0, h - UNDER_HEAD - DOCK_UP - GAP, R_LARGE, mut v) }
+    let (across, down) = p.kind.board()
+    let (cw, ch) = ((w - 56.0) / across.to_f32(), (h - 164.0) / down.to_f32())
+    let (bw, bh) = (cw - 26.0, ch - 24.0)
+    let first = p.top * across
+    let end = std.num.min<u64>(first + across * down, n)
+    // A few hang in the middle.
+    let lines = (n + across - 1) / across
+    let spare = (if n < across { cw * (across - n).to_f32() / 2.0 } else { 0.0f32 }, if lines < down { ch * (down - lines).to_f32() / 2.0 } else { 0.0f32 })
+    let kick = tap(s, mut v)
+    for i in first..end {
+        let on = i == p.sel
+        let (x, y) = (28.0 + cw * ((i - first) % across).to_f32() + spare.0, 75.0 + spare.1 + ch * ((i - first) / across).to_f32())
+        let key = "u:${p.list[i].thumb}"
+        // Each hangs in its own shape.
+        let (pw, ph) = if s.find_art(key) is .Some(a) { let k = less(bw / s.art[a].w, bh / s.art[a].h); (s.art[a].w * k, s.art[a].h * k) } else { (bw, bh) }
+        let (px, py) = (x + (cw - pw) / 2.0, y + (ch - ph) / 2.0)
+        if on { ring(s, mut v, t, px - 4.0, py - 4.0, pw + 8.0, ph + 8.0, 9.0, RING_ROW) }
+        put(mut v, "p$i", px - 4.0, py - 4.0) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(rgb(if p.kind is .Logo { bloody.theme.mix(t.panel, 0x6B7280, 90) } else { 0xFFFDF8 })), radius: 7.0, shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.3, rotation: if on { kick * -2.0 } else { lean_of(key) * 0.45 } })
+            v.stack("b", ui.Box { w: .Fixed(pw + 8.0), h: .Fixed(ph + 8.0), style: st }) { mut v =>
+                put(mut v, "in", 4.0, 4.0) { mut v => if s.find_art(key) is .Some(a) {
+                    let soft = v.style(ui.Style { fade_enter: true })
+                    v.image_styled("p", ui.Size.new(pw, ph), ui.ImageId { raw: s.art[a].id.to_u32() }, soft)
+                } else { let wait = v.style(ui.Style { bg: .Some(faint(0x8A8F9C, 0.25)), radius: 5.0 }); v.rect("w", ui.Box { w: .Fixed(pw), h: .Fixed(ph), style: wait }) } }
+                put(mut v, "pin", pw / 2.0 - 4.0, -6.0) { mut v => let st = v.style(ui.Style { radius: 8.0, gradient: .Some(ui.Gradient { from: rgb(bloody.theme.mix(TAPES[i % 5], 0xFFFFFF, 90)), to: rgb(TAPES[i % 5]), vertical: true }), shadow_blur: 3.0, shadow_dy: 2.0, shadow_alpha: 0.4 }); v.rect("p", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: st }) }
+                hit(mut v, "Picture ${i + 1}", .Lookup(.Take(i)))
+            }
+        }
+    }
+    let does: Vec<(str, str, bloody.model.Msg)> = [(s.m.letter(.Accept), "Use it", .Lookup(.Take(p.sel))), (s.m.letter(.Back), "Never mind", .Press(.Back))]
+    bar(s, t, "${p.sel + 1} of $n", does, mut v)
+}
+
+// The trophy cabinet
+
+const LOCKED: f32 = 0.62
+
+/// A trophy's picture, `size` across. Those won wear white paper like the other stickers, or gold when they were won the hard way.
+priv fn badge_(s: App, t: bloody.theme.Theme, p: bloody.prizes.Prize, size: f32, mut v: ui.View<bloody.model.Msg>) {
+    let edge = more(size * 0.05, 2.5)
+    let st = v.style(ui.Style { bg: .Some(rgb(if p.at == 0 { t.inset } else if p.hard { 0xF6C445 } else { 0xFFFFFF })), radius: size * 0.2, shadow_blur: if p.at > 0 { size * 0.07 } else { 0.0 }, shadow_dy: if p.at > 0 { size * 0.035 } else { 0.0 }, shadow_alpha: if p.at > 0 { 0.32 } else { 0.0 } })
+    v.stack("badge", ui.Box { w: .Fixed(size), h: .Fixed(size), style: st }) { mut v =>
+        put(mut v, "in", edge, edge) { mut v =>
+            let clip = v.style(ui.Style { radius: size * 0.16, clip_children: true, opacity: if p.at > 0 { 1.0 } else { LOCKED } })
+            let in_ = size - edge * 2.0
+            v.stack("c", ui.Box { w: .Fixed(in_), h: .Fixed(in_), style: clip }) { mut v =>
+                if s.find_art("u:${p.badge}") is .Some(i) { fill(mut v, "p", s.art[i], in_, in_, 1.0, true) }
+                else { v.col("w", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "i", bloody.shell.icons.TROPHY, size * 0.5, if p.at > 0 { GOLD } else { t.dim }) } }
+            }
+        }
+    }
+}
+
+priv fn cabinet(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    put(mut v, "back", EDGE, HEAD_Y) { mut v => header(s, t, "Trophies", mut v) }
+    let title = if s.m.find_game(s.m.prizes.key) is .Some(g) { s.m.games[g].title.clone() } else { "" }
+    if bloody.prizes.closed(s.m) {
+        let club = if s.m.find_game(s.m.prizes.key) is .Some(g) && bloody.prizes.club(s.m, g) is .Some(c) { c.name() } else { "" }
+        if bloody.prizes.turned_away(s.m) {
+            blank(s, t, "The key doesn't fit any more", "$club stopped accepting it. A new one opens the cabinet.", "s:game_reward_chest:-12", mut v)
+            lone(s, t, bloody.shell.icons.CARD, "See the card", .Prize(.Clubs), mut v)
+        } else {
+            blank(s, t, "The cabinet is locked", "$club has the key. A free account there opens it.", "s:game_reward_chest:-12", mut v)
+            lone(s, t, bloody.shell.icons.CARD, "Join", .Prize(.Clubs), mut v)
+        }
+        return
+    }
+    let .Some(x) = bloody.prizes.set(s.m) else { blank(s, t, "Dusting the shelves", "", "s:game_reward_chest:-12", mut v); return }
+    if x.list.is_empty() {
+        match x.state {
+            .Nothing => { blank(s, t, "No trophies for this one", "None yet, or it goes by another name.", "s:game_reward_chest:-12", mut v); if !x.steam { lone(s, t, bloody.shell.icons.SEARCH, "Look elsewhere", .Prize(.Wrong), mut v) } }
+            .Failed => { blank(s, t, "Nobody answered", if x.why.is_empty() { "They may be busy." } else { x.why }, "s:game_reward_chest:-12", mut v); lone(s, t, bloody.shell.icons.AGAIN, "Try again", .Prize(.Again), mut v) }
+            _ => blank(s, t, "Dusting the shelves", "", "s:game_reward_chest:-12", mut v)
+        }
+        return
+    }
+    let n = x.list.len()
+    let got = bloody.prizes.won(x)
+    // How many there are, along the top.
+    put(mut v, "count", after_header("Trophies"), HEAD_Y) { mut v =>
+        let wide = w - after_header("Trophies") - EDGE
+        raised(mut v, t, "r", ui.Box { w: .Fixed(wide), h: .Fixed(HEAD_H), gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }, R_SMALL, .Row) { mut v =>
+            let ink = font(mut v, PT_BODY, ui.FACE_BOLD, t.text)
+            v.text_box("t", fit(title, wide - 190.0, PT_BODY), .Fill, .Hug, ink)
+            let part = v.spring("part", got.to_f32() / n.to_f32(), GLIDE)
+            gauge(t, part, 150.0, 24.0, "$got of $n", mut v)
+        }
+    }
+    let (across, down) = (bloody.prizes.ACROSS, bloody.prizes.DOWN)
+    let (cw, ch) = ((w - 40.0) / across.to_f32(), (h - 64.0 - 76.0) / down.to_f32())
+    let size = less(cw - 16.0, ch - 17.0)
+    let first = s.m.prizes.top * across
+    let end = std.num.min<u64>(first + across * down, n)
+    let kick = tap(s, mut v)
+    let (a, b) = kraft(t)
+    for r in 0..down { put(mut v, "shelf$r", 14.0, 66.0 + ch * (r + 1).to_f32() - 11.0) { mut v =>
+        let st = v.style(ui.Style { radius: 4.0, gradient: .Some(ui.Gradient { from: rgb(bloody.theme.mix(a, 0xFFFFFF, if t.dark { 16 } else { 60 })), to: rgb(bloody.theme.mix(b, 0, 30)), vertical: true }), shadow_blur: 5.0, shadow_dy: 3.0, shadow_alpha: 0.26 })
+        v.rect("s", ui.Box { w: .Fixed(w - 28.0), h: .Fixed(8.0), style: st })
+    } }
+    for i in first..end {
+        let on = i == s.m.prizes.sel
+        let (x0, y0) = (20.0 + cw * (((i - first) % across).to_f32() + 0.5) - size / 2.0, 66.0 + ch * (((i - first) / across) + 1).to_f32() - 11.0 - size)
+        if on { ring(s, mut v, t, x0, y0, size, size, size * 0.2, RING_ROW) }
+        put(mut v, "p$i", x0, y0) { mut v =>
+            let up = v.spring("up", if on { 1.0 } else { 0.0 }, OPEN)
+            let st = v.style(ui.Style { scale: 1.0 + 0.05 * up + if on { kick * 0.05 } else { 0.0 }, rotation: if on { kick * -6.0 } else { 0.0 }, anchor_y: 1.0 })
+            v.stack("b", ui.Box { w: .Fixed(size), h: .Fixed(size), style: st }) { mut v =>
+                badge_(s, t, x.list[i], size, mut v)
+                hit(mut v, x.list[i].name, .Prize(.Row(i)))
+            }
+        }
+    }
+    corners(s, t, bloody.shell.icons.AGAIN, "Refresh", .Prize(.Again), .Prize(.Options), mut v)
+    let p = x.list[std.num.min<u64>(s.m.prizes.sel, n - 1)]
+    footing(s, t, if s.m.low() { p.name } else { dotted(p.name, p.about) }, s.m.prizes.top > 0, end < n, mut v)
+}
+
+/// When something was won, in words.
+priv fn won_on(x: bloody.beside.Side, at: u64) -> str {
+    let day = bloody.store.date(bloody.store.day_of(at, x.tz), x.month_first)
+    "Won on $day"
+}
+
+/// The trophies beside a game's name: how many, and the first of them.
+priv fn trophies_tab(s: App, x: bloody.beside.Side, t: bloody.theme.Theme, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    if x.prized != "open" {
+        let (mood, says) = match x.prized {
+            "asking" => ("doubt", "Dusting the shelves"), "closed" => if x.why.is_empty() { ("wink", "${x.club} may have some. A free card opens the cabinet") } else { ("oops", x.why.clone()) }, "none" => ("mlem", "Nobody has made any for this one")
+            "failed" => ("oops", if x.why.is_empty() { "Nobody answered" } else { x.why.clone() }), _ => ("mlem", "Trophies were never made for this")
+        }
+        lonely(s, t, mood, says, w, h, mut v)
+        return
+    }
+    v.row("count", ui.Box { w: .Fixed(w), h: .Fixed(30.0), gap: 12.0, align: .Center }) { mut v =>
+        let part = v.spring("part", x.medal[0].to_f32() / more(x.medal[1].to_f32(), 1.0), GLIDE)
+        gauge(t, part, w - if x.points[1] > 0 { 150.0 } else { 0.0 }, 26.0, "${x.medal[0]} of ${x.medal[1]}", mut v)
+        if x.points[1] > 0 {
+            let ink = v.style(ui.Style { font: ui.Font.aligned(PT_BODY, ui.FACE_BOLD, .Right), color: .Some(rgb(t.dim)), text_align: .Some(.Right) })
+            v.text_box("p", "${bloody.shop.many(x.points[0])} points", .Fixed(138.0), .Hug, ink)
+        }
+    }
+    let across: u64 = 8
+    let rows: u64 = 3
+    let gap: f32 = 9.0
+    let size = less((w - gap * 7.0) / 8.0, (h - 44.0 - gap * 2.0) / 3.0)
+    let step = (w - size) / 7.0
+    v.stack("all", ui.Box { w: .Fixed(w), h: .Fixed(h - 42.0) }) { mut v =>
+        for i in 0..std.num.min<u64>(x.prizes.len(), across * rows) {
+            let last = i == across * rows - 1 && x.medal[1] > across * rows
+            put(mut v, "p$i", step * (i % across).to_f32(), 6.0 + (size + gap) * (i / across).to_f32()) { mut v =>
+                if last {
+                    let st = v.style(ui.Style { bg: .Some(rgb(t.inset)), radius: size * 0.2 })
+                    v.col("more", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: st }) { mut v => let ink = centered(mut v, PT_BODY, ui.FACE_BOLD, t.text); v.text_box("t", "+${x.medal[1] - across * rows + 1}", .Fixed(size), .Hug, ink) }
+                } else { badge_(s, t, x.prizes[i], size, mut v) }
+            }
+        }
+        // The newest one gets a line of its own where there is room for it.
+        let under = 6.0 + (size + gap) * ((std.num.min<u64>(x.prizes.len(), across * rows) + across - 1) / across).to_f32()
+        if !x.prizes.is_empty() && x.prizes[0].at > 0 && h - 42.0 - under >= 22.0 {
+            put(mut v, "new", 0.0, under + 2.0) { mut v =>
+                v.row("r", ui.Box { w: .Fixed(w), h: .Fixed(22.0), gap: 8.0, align: .Center }) { mut v =>
+                    icon(mut v, "i", bloody.shell.icons.TROPHY, 15.0, t.dim)
+                    let ink = v.style(ui.Style { font: ui.Font.aligned(PT_BODY, ui.FACE_BOLD, .Left), color: .Some(rgb(t.dim)) })
+                    v.text_box("t", passage("Latest: ${x.prizes[0].name}", w - 25.0, PT_BODY), .Fixed(w - 25.0), .Hug, ink)
+                }
+            }
+        }
+    }
+}
+
+// The house of friends
+
+const LIT: (u32, u32) = (0xFFF1B8, 0xFFD166)
+const UNLIT: (u32, u32) = (0x5B6685, 0x3B4460)
+
+/// Scalloped shingles over the whole width.
+priv fn roof(w: f32, h: f32, color: u32, mut v: ui.View<bloody.model.Msg>) {
+    let n: u64 = 18
+    let each = w / n.to_f32()
+    let rows: u64 = 2
+    let tall = h / rows.to_f32()
+    v.stack("roof", ui.Box { w: .Fixed(w), h: .Fixed(h + 8.0) }) { mut v =>
+        for k in 0..rows {
+            // The lowest row lies underneath.
+            let r = rows - 1 - k
+            put(mut v, "r$r", if r % 2 == 1 { 0.0 } else { each / 2.0 }, 0.0) { mut v =>
+                v.row("s", ui.Box { w: .Hug, h: .Fixed(tall * (r + 1).to_f32() + 8.0) }) { mut v =>
+                    for i in 0..if r % 2 == 1 { n } else { n - 1 } {
+                        let shade = if (i + r) % 3 == 0 { bloody.theme.mix(color, 0xFFFFFF, 34) } else { color }
+                        let st = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 6.0, tr: 6.0, br: each / 2.0, bl: each / 2.0 }), gradient: .Some(ui.Gradient { from: rgb(bloody.theme.mix(shade, 0, 30)), to: rgb(shade), vertical: true }), shadow_blur: 3.0, shadow_dy: 2.0, shadow_alpha: 0.28 })
+                        v.stack_ix(i, ui.Box { w: .Fixed(each), h: .Fixed(tall * (r + 1).to_f32() + 6.0) }) { mut v => v.rect("s", ui.Box { w: .Fixed(each - 1.0), h: .Fixed(tall * (r + 1).to_f32() + 5.0), style: st }) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A window with somebody behind it, or nobody.
+priv fn pane(s: App, t: bloody.theme.Theme, f: Option<bloody.friends.Friend>, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let lit = if f is .Some(x) { !(x.state is .Gone) } else { false }
+    let on = v.spring("lit", if lit { 1.0 } else { 0.0 }, GLIDE)
+    let part = (less(more(on, 0.0), 1.0) * 256.0).to_u32()
+    let st = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radii: .Some(ui.CornerRadii { tl: 20.0, tr: 20.0, br: 6.0, bl: 6.0 }), shadow_blur: 5.0 + on * 9.0, shadow_dy: 2.0, shadow_alpha: 0.3 })
+    v.stack("frame", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+        put(mut v, "in", 5.0, 5.0) { mut v =>
+            let (iw, ih) = (w - 10.0, h - 10.0)
+            let glass = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 16.0, tr: 16.0, br: 3.0, bl: 3.0 }), clip_children: true, gradient: .Some(ui.Gradient { from: rgb(bloody.theme.mix(UNLIT.0, LIT.0, part)), to: rgb(bloody.theme.mix(UNLIT.1, LIT.1, part)), vertical: true }) })
+            v.stack("glass", ui.Box { w: .Fixed(iw), h: .Fixed(ih), style: glass }) { mut v =>
+                if f is .Some(x) {
+                    let d = less(iw, ih) * 0.76
+                    // Whoever plays is on their feet, and whoever dozes has slid down a little.
+                    let y = (ih - d) / 2.0 + if x.state is .Playing { sway(s, 1300, sum_of(x.id) * 7, 2.0) } else if x.state is .Away { d * 0.14 } else { 0.0 }
+                    put(mut v, "face", (iw - d) / 2.0, y) { mut v => portrait(s, x.face, x.name, d, if x.state is .Gone { 0.4 } else if x.state is .Away { 0.8 } else { 1.0 }, mut v) }
+                }
+                // Bars across the empty ones only, so nobody has one through their face.
+                else {
+                    put(mut v, "v", iw / 2.0 - 2.0, 0.0) { mut v => shaded(mut v, "b", 4.0, ih, 0.0, rgb(0xFFFFFF), rgb(0xFFFFFF)) }
+                    put(mut v, "h", 0.0, ih * 0.48) { mut v => shaded(mut v, "b", iw, 4.0, 0.0, rgb(0xFFFFFF), rgb(0xFFFFFF)) }
+                }
+            }
+        }
+    }
+    let _ = t
+}
+
+/// Somebody's picture in a circle, or the first letter of their name.
+priv fn portrait(s: App, face: str, name: str, d: f32, opacity: f32, mut v: ui.View<bloody.model.Msg>) {
+    let color = TAPES[sum_of(name) % 5]
+    let st = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: d / 2.0, opacity, shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.3 })
+    let edge = more(d * 0.04, 2.5)
+    v.stack("face", ui.Box { w: .Fixed(d), h: .Fixed(d), style: st }) { mut v =>
+        put(mut v, "in", edge, edge) { mut v =>
+            let in_ = d - edge * 2.0
+            let clip = v.style(ui.Style { radius: in_ / 2.0, clip_children: true, gradient: .Some(ui.Gradient { from: rgb(bloody.theme.mix(color, 0xFFFFFF, 70)), to: rgb(color), vertical: true }) })
+            v.stack("c", ui.Box { w: .Fixed(in_), h: .Fixed(in_), style: clip }) { mut v =>
+                if !face.is_empty() && s.find_art("u:$face") is .Some(i) { fill(mut v, "p", s.art[i], in_, in_, 1.0, true) } else {
+                    let first = ""
+                    for c in name.chars() { std.text.push_char(mut first, if c >= 97 && c <= 122 { std.text.Char(c - 32) } else { c }); break }
+                    v.col("l", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => let ink = centered(mut v, d * 0.42, ui.FACE_BOLD, 0xFFFFFF); v.text_box("t", first, .Fixed(in_), .Hug, ink) }
+                }
+            }
+        }
+    }
+}
+
+priv fn mark_for(x: bloody.friends.State) -> (str, u32) { match x { .Playing => (bloody.shell.icons.PAD, 0x1FAF80), .Here => (bloody.shell.icons.HOME, 0x2FA3E6), .Away => (bloody.shell.icons.MOON, 0x7C6CF5), .Gone => ("", 0) } }
+
+priv fn house(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let x = s.m.house
+    put(mut v, "back", EDGE, HEAD_Y) { mut v => header(s, t, "Friends", mut v) }
+    let n = x.list.len()
+    if bloody.friends.turned_away(s.m) is .Some(c) {
+        blank(s, t, "Nobody opens the door", "${c.name()} stopped accepting your key. A new one brings everybody back.", "s:hot_cocoa:8", mut v)
+        lone(s, t, bloody.shell.icons.CARD, "See the card", .Friend(.Clubs), mut v)
+        return
+    }
+    if !bloody.friends.invited(s.m) {
+        blank(s, t, "Whose window is lit?", "Join RetroAchievements or Steam, and your friends there move in next door.", "s:hot_cocoa:8", mut v)
+        lone(s, t, bloody.shell.icons.CARD, "Membership cards", .Friend(.Clubs), mut v)
+        return
+    }
+    let both = s.m.wallet.member(.Cheevos) && s.m.wallet.member(.Steam)
+    if both { segments(s, t, "Friends", "floors", [("Everyone", bloody.shell.icons.PEOPLE, HOUSE_COLOR), ("Retro", bloody.shell.icons.TROPHY, GOLD), ("Steam", bloody.shell.icons.PAD, 0x4C7FC4)], x.floor.place(), { i => .Floor(i) }, mut v) }
+    if n == 0 {
+        match x.state {
+            .Failed => { blank(s, t, "Nobody answered the door", if s.m.online { "They may be busy over there." } else { "This device is offline." }, "s:hot_cocoa:8", mut v); lone(s, t, bloody.shell.icons.AGAIN, "Knock again", .Friend(.Again), mut v) }
+            .Open => blank(s, t, "Nobody lives here yet", "Follow somebody on RetroAchievements, or add a friend on Steam, and they move in.", "s:hot_cocoa:8", mut v)
+            _ => blank(s, t, "Knocking on every door", "", "s:hot_cocoa:8", mut v)
+        }
+        return
+    }
+    if !both { put(mut v, "home", after_header("Friends"), HEAD_Y) { mut v =>
+        let there = bloody.friends.home(s.m)
+        raised(mut v, t, "r", ui.Box { w: .Fixed(w - after_header("Friends") - EDGE), h: .Fixed(HEAD_H), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, R_SMALL, .Row) { mut v =>
+            print(s, mut v, "i", cut_in(bloody.shell.icons.PEOPLE, HOUSE_COLOR), 28.0)
+            let ink = font(mut v, PT_BODY, ui.FACE_BOLD, t.text)
+            v.text("t", if there == 0 { "Everybody is out" } else if there == 1 { "1 light is on" } else { "$there lights are on" }, ink)
+        }
+    } }
+    // The wall, under a roof.
+    let (sw, sh) = (w - EDGE * 2.0, h - UNDER_HEAD - DOCK_UP - GAP)
+    put(mut v, "wall", 22.0, 76.0) { mut v =>
+        let (a, b) = kraft(t)
+        let st = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 4.0, tr: 4.0, br: R_LARGE, bl: R_LARGE }), gradient: .Some(ui.Gradient { from: rgb(a), to: rgb(b), vertical: true }), shadow_blur: 7.0, shadow_dy: 3.0, shadow_alpha: 0.24 })
+        v.rect("w", ui.Box { w: .Fixed(sw - 16.0), h: .Fixed(sh - 12.0), style: st })
+    }
+    put(mut v, "roof", 14.0, 62.0) { mut v => roof(sw, 34.0, if t.dark { bloody.theme.mix(HOUSE_COLOR, 0, 70) } else { HOUSE_COLOR }, mut v) }
+    let (across, down) = (bloody.friends.ACROSS, bloody.friends.DOWN)
+    let (cw, ch) = ((sw - 28.0) / across.to_f32(), (sh - 46.0) / down.to_f32())
+    let (pw, ph) = (cw - 26.0, ch - 38.0)
+    let first = x.top * across
+    let kick = tap(s, mut v)
+    for i in first..first + across * down {
+        let (px, py) = (28.0 + cw * ((i - first) % across).to_f32() + 13.0, 106.0 + ch * ((i - first) / across).to_f32())
+        let on = i == x.sel && i < n
+        let f: Option<bloody.friends.Friend> = if i < n { .Some(x.all[x.list[i]].clone()) } else { .None }
+        if on { ring(s, mut v, t, px, py, pw, ph, R_SMALL, RING_ROW) }
+        put(mut v, "w$i", px, py) { mut v =>
+            v.stack("b", ui.Box { w: .Fixed(pw), h: .Fixed(ph + 28.0) }) { mut v =>
+                let st = v.style(ui.Style { scale: 1.0 + if on { kick * 0.04 } else { 0.0 } })
+                v.stack("p", ui.Box { w: .Fixed(pw), h: .Fixed(ph), style: st }) { mut v => pane(s, t, f, pw, ph, mut v) }
+                if f is .Some(y) {
+                    let (which, color) = mark_for(y.state)
+                    if !which.is_empty() { put(mut v, "m", pw - 27.0, -9.0) { mut v => popped(mut v, 0.0, if y.state is .Playing { sway(s, 1700, i * 210, 8.0) } else { 0.0 }, 36.0) { mut v => print(s, mut v, "p", cut_in(which, color), 36.0) } } }
+                    put(mut v, "n", -10.0, ph + 4.0) { mut v =>
+                        let ink = centered(mut v, PT_NOTE, if on { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, if t.dark { 0xFFEFD6 } else { 0x5A4124 })
+                        v.text_box("t", fit(y.name, pw + 16.0, PT_NOTE), .Fixed(pw + 20.0), .Hug, ink)
+                    }
+                    hit(mut v, y.name, .Guest(i))
+                }
+            }
+        }
+    }
+    corners(s, t, bloody.shell.icons.AGAIN, "Knock", .Friend(.Again), .Friend(.Options), mut v)
+    footing(s, t, if bloody.friends.current(s.m) is .Some(f) { if s.m.low() { "${x.sel + 1} of $n" } else { dotted(f.name, bloody.friends.line(s.m, f)) } } else { "" }, x.top > 0, first + across * down < n, mut v)
+}
+
+// Membership cards
+
+/// A card, `w` wide and five eighths of that high.
+priv fn member_card(s: App, c: u64, name: str, state: str, w: f32, mut v: ui.View<bloody.model.Msg>) {
+    let h = w * 0.55
+    let (a, b) = CLUB_COLORS[c]
+    let st = v.style(ui.Style { radius: w * 0.055, gradient: .Some(ui.Gradient { from: rgb(a), to: rgb(b), vertical: true }), shadow_blur: w * 0.03, shadow_dy: w * 0.012, shadow_alpha: 0.36, clip_children: true })
+    v.stack("card", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+        // A large pale mark, half off the card.
+        put(mut v, "mark", w * 0.6, h * 0.16) { mut v => let soft = v.style(ui.Style { opacity: 0.2, rotation: -12.0 }); v.stack("m", ui.Box { w: .Fixed(h), h: .Fixed(h), style: soft }) { mut v => icon(mut v, "i", CLUB_ICONS[c], h * 0.96, 0xFFFFFF) } }
+        put(mut v, "name", w * 0.06, w * 0.05) { mut v =>
+            v.row("r", ui.Box { w: .Hug, h: .Hug, gap: w * 0.025, align: .Center }) { mut v =>
+                icon(mut v, "i", CLUB_ICONS[c], w * 0.09, 0xFFFFFF)
+                let ink = font(mut v, w * 0.072, ui.FACE_BOLD, 0xFFFFFF)
+                v.text("t", bloody.clubs.ALL[c].name(), ink)
+            }
+        }
+        let small = w * 0.047
+        put(mut v, "who", w * 0.06, h - w * 0.155) { mut v =>
+            v.col("c", ui.Box { w: .Fixed(w * 0.62), h: .Hug }) { mut v =>
+                let head = font(mut v, small * 0.86, ui.FACE_SEMIBOLD, bloody.theme.mix(a, 0xFFFFFF, 190))
+                v.text("h", if state == "in" { "MEMBER" } else { "NOT A MEMBER YET" }, head)
+                let ink = font(mut v, small * 1.2, ui.FACE_BOLD, 0xFFFFFF)
+                v.text("n", fit(if state == "in" { if name.is_empty() { "You're in" } else { name } } else if state == "asking" { "Showing it at the door" } else if state == "lost" { "They didn't let you in" } else { if c == 1 { "Bring your own key" } else { "It's free to join" } }, w * 0.62, small * 1.2), ink)
+            }
+        }
+    }
+    if state == "in" { put(mut v, "seal", w * 0.8, h * 0.58) { mut v => popped(mut v, 0.0, sway(s, 3600, c * 400, 4.0), w * 0.2) { mut v => print_soft(s, mut v, "p", "s:checkmark:8", w * 0.2) } } }
+}
+
+priv fn state_of(c: bloody.clubs.Card) -> str { match c.state { .In => "in", .Asking => "asking", .Lost => "lost", .Out => "out" } }
+
+priv fn wallet(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let x = s.m.wallet
+    put(mut v, "back", EDGE, HEAD_Y) { mut v => header(s, t, if x.open { "All cards" } else { "Memberships" }, mut v) }
+    if x.open { one_card(s, t, mut v); return }
+    let cw = less((w - 28.0 - 24.0) / 2.0, (h - UNDER_HEAD - DOCK_UP - GAP - 22.0) / 2.0 / 0.55)
+    let ch = cw * 0.55
+    let kick = tap(s, mut v)
+    let left = (w - cw * 2.0 - 22.0) / 2.0
+    let top_ = 66.0 + (h - 64.0 - 74.0 - ch * 2.0 - 20.0) / 2.0
+    for pass in 0..2u64 { for i in 0..4u64 {
+        let on = i == x.sel
+        if on != (pass == 1) { continue }
+        let (px, py) = (left + (cw + 22.0) * (i % 2).to_f32(), top_ + (ch + 20.0) * (i / 2).to_f32())
+        if on { ring(s, mut v, t, px, py, cw, ch, cw * 0.055, RING_ROW) }
+        put(mut v, "c$i", px, py) { mut v =>
+            let st = v.style(ui.Style { rotation: if on { kick * -2.5 } else { [-1.2f32, 0.9, 0.8, -1.0][i] }, scale: 1.0 + if on { kick * 0.03 } else { 0.0 } })
+            v.stack("t", ui.Box { w: .Fixed(cw), h: .Fixed(ch), style: st }) { mut v =>
+                member_card(s, i, x.cards[i].name, state_of(x.cards[i]), cw, mut v)
+                hit(mut v, bloody.clubs.ALL[i].name(), .Club(.Pick(i)))
+            }
+        }
+    } }
+    footing(s, t, bloody.clubs.ALL[x.sel].gives(), false, false, mut v)
+}
+
+/// A card in hand, with its lines to fill in.
+priv fn one_card(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let (w, h) = (s.m.width, s.m.height)
+    let x = s.m.wallet
+    let c = bloody.clubs.ALL[x.sel]
+    let me = x.cards[x.sel]
+    let lines = c.lines()
+    segments(s, t, "All cards", "clubs", [("", CLUB_ICONS[0], CLUB_COLORS[0].1), ("", CLUB_ICONS[1], CLUB_COLORS[1].1), ("", CLUB_ICONS[2], CLUB_COLORS[2].1), ("", CLUB_ICONS[3], CLUB_COLORS[3].1)], x.sel, { i => .Club(.Pick(i)) }, mut v)
+    let n = lines.len() + 1
+    let left: f32 = if s.m.low() { 14.0 } else { w * 0.42 }
+    let wide = w - left - 14.0
+    if !s.m.low() { put(mut v, "card", 24.0, 84.0) { mut v => let st = v.style(ui.Style { rotation: -2.0 }); v.stack("t", ui.Box { w: .Fixed(left - 48.0), h: .Fixed((left - 48.0) * 0.55), style: st }) { mut v => member_card(s, x.sel, me.name, state_of(me), left - 48.0, mut v) } } }
+    let tall: f32 = less((h - UNDER_HEAD - DOCK_UP - GAP) / n.to_f32(), 84.0)
+    let y0 = 68.0 + (h - UNDER_HEAD - DOCK_UP - GAP - tall * n.to_f32()) / 2.0
+    let kick = tap(s, mut v)
+    for i in 0..n {
+        let on = i == x.at
+        let door = i == lines.len()
+        let is_in = me.state is .In
+        let line = if i == 0 && is_in { c.onwards() } else if door { ("", "") } else { (lines[i].0.clone(), lines[i].1.clone()) }
+        let done = if door || i == 0 && is_in { false } else if i == 0 { me.filled[0] || me.filled[1] } else { me.filled[i - 1] }
+        let (which, color) = if door { if is_in { (bloody.shell.icons.HAND, 0x7A8090u32) } else { (bloody.shell.icons.DOOR, 0x1FAF80u32) } } else if i == 0 { if !is_in { (bloody.shell.icons.GLOBE, 0x2FA3E6u32) } else if x.sel < 2 { (bloody.shell.icons.PEOPLE, HOUSE_COLOR) } else { (bloody.shell.icons.LOOK, LOOK_COLOR) } } else if i == lines.len() - 1 { (bloody.shell.icons.KEY, 0xF29A1Fu32) } else { (bloody.shell.icons.PEN, 0x7C6CF5u32) }
+        put(mut v, "l$i", left, y0 + tall * i.to_f32()) { mut v =>
+            raised(mut v, t, "b", ui.Box { w: .Fixed(wide), h: .Fixed(tall - 10.0) }, R_SMALL, .Stack) { mut v =>
+                let size = tall - 24.0
+                put(mut v, "i", 12.0, 7.0) { mut v => popped(mut v, if on { kick * 0.16 } else { 0.0 }, if on { kick * -10.0 } else if door && me.state is .Asking { sway(s, 700, 0, 8.0) } else { 0.0 }, size) { mut v => print(s, mut v, "p", cut_in(which, color), size) } }
+                let tx = size + 24.0
+                let room = wide - tx - 60.0
+                put(mut v, "t", tx, 0.0) { mut v =>
+                    v.col("c", ui.Box { w: .Fixed(room), h: .Fixed(tall - 10.0), justify: .Center }) { mut v =>
+                        let big = font(mut v, PT_ROW, ui.FACE_BOLD, t.text)
+                        v.text("n", if door { if is_in { "Hand it back" } else if me.state is .Asking { "Showing it" } else { "Show it at the door" } } else { line.0.clone() }, big)
+                        let about = if door { if is_in { "Wipes the key from this device" } else if me.state is .Lost { me.why.clone() } else { "See whether they let you in" } } else if i > 0 && done { "Written down" } else { line.1.clone() }
+                        let two = reach(about, PT_NOTE) > room
+                        let small = font(mut v, PT_NOTE, ui.FACE_SEMIBOLD, if door && me.state is .Lost { tint_ink(0xE5484D, t) } else { t.dim })
+                        v.text_box("a", fit(about, room * if two { 1.85 } else { 1.0 }, PT_NOTE), .Fixed(room), .Hug, small)
+                    }
+                }
+                if done { put(mut v, "ok", wide - 52.0, (tall - 50.0) / 2.0) { mut v => print_soft(s, mut v, "p", "s:checkmark:8", 40.0) } }
+                else { put(mut v, "go", wide - 36.0, (tall - 26.0) / 2.0) { mut v => icon(mut v, "i", bloody.shell.icons.RIGHT, 14.0, t.dim) } }
+                hit(mut v, if door { if is_in { "Hand it back" } else { "Show it" } } else { line.0.clone() }, .Club(.Line(i)))
+            }
+        }
+    }
+    ring(s, mut v, t, left, y0 + tall * x.at.to_f32(), wide, tall - 10.0, R_SMALL, RING_ROW)
+    if bloody.clubs.started(s.m) && !(me.state is .In) { hint(s, t, s.m.letter(.Mark), bloody.shell.icons.BIN, "Wipe", .Club(.SureLeave), true, mut v) }
+    footing(s, t, "Kept encrypted, and shown only to them", false, false, mut v)
+}
+
+// The large screen
+
+/// These pages have a scene each, and draw everything on it by themselves.
+priv fn visiting(kind: str) -> bool { kind == "card" || kind == "choice" || kind == "prize" || kind == "friend" || kind == "club" }
+
+priv fn club_of(word: str) -> u64 { for c in bloody.clubs.ALL { if c.word() == word { return c.place() } }; 0 }
+
+priv fn look_of(x: bloody.beside.Side) -> (str, u32) {
+    match x.kind {
+        "prize" => (bloody.shell.icons.TROPHY, GOLD), "club" => (CLUB_ICONS[club_of(x.club)], CLUB_COLORS[club_of(x.club)].1)
+        "friend" => (match x.section { "playing" => bloody.shell.icons.PAD, "away" => bloody.shell.icons.MOON, _ => bloody.shell.icons.HOME }, match x.section { "playing" => 0x1FAF80, "here" => 0x2FA3E6, "away" => 0x7C6CF5, _ => 0x6B7280 })
+        _ => (bloody.shell.icons.LOOK, LOOK_COLOR)
+    }
+}
+
+/// The backdrop of these.
+priv fn visit_scene(s: App, x: bloody.beside.Side, fresh: bool, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    let (which, color) = look_of(x)
+    if x.kind == "card" || x.kind == "choice" {
+        // A desk of cardboard.
+        let (a, b) = kraft(t)
+        shaded(mut v, "kraft", w, h, 0.0, rgb(bloody.theme.mix(a, t.back, 40)), rgb(b))
+        specks(s, t, w, h, mut v)
+        return
+    }
+    shaded(mut v, "shade", w, h, 0.0, rgb(t.back), rgb(t.back2))
+    puddles(s, t, which, color, fresh, w, h, mut v)
+}
+
+/// What stands before it.
+priv fn visit_words(s: App, x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    match x.kind { "card" => index_card(s, x, w, h, mut v), "choice" => in_place(s, x, w, h, mut v), "prize" => pedestal(s, x, w, h, mut v), "friend" => at_window(s, x, w, h, mut v), _ => big_card(s, x, w, h, mut v) }
+}
+
+/// A game's index card, with a place for every stamp.
+priv fn index_card(s: App, x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    let (cw, ch): (f32, f32) = (600.0, 300.0)
+    let left: f32 = 38.0
+    let top_ = (h - 60.0 - ch) / 2.0 + 16.0
+    for back in 0..2u64 { put(mut v, "under$back", left + 5.0 * back.to_f32(), top_ + 4.0 * back.to_f32()) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(rgb(if t.dark { bloody.theme.mix(t.panel, 0xFFF6E0, 16) } else { 0xF6EEDC })), radius: 10.0, rotation: [1.8f32, -1.4][back], shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.2 })
+        v.rect("c", ui.Box { w: .Fixed(cw), h: .Fixed(ch), style: st })
+    } }
+    put(mut v, "card", left, top_) { mut v =>
+        // Each game's card comes up from the drawer.
+        let st = v.style(ui.Style { bg: .Some(rgb(if t.dark { bloody.theme.mix(t.panel, 0xFFF6E0, 26) } else { 0xFFFCF3 })), radius: 10.0, shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.3, rotation: sway(s, 7000, 0, 0.35), fade_enter: true, enter_dy: 40.0 })
+        v.stack("c${x.path}", ui.Box { w: .Fixed(cw), h: .Fixed(ch), style: st }) { mut v =>
+            v.canvas("lines", ui.Size.new(cw, ch)) { mut c, _ =>
+                c.line(ui.canvas.Pt.new(0.0, 62.0), ui.canvas.Pt.new(cw, 62.0), ui.canvas.StrokeStyle { width: 2.0, ink: faint(0xE5484D, 0.55), caps: ui.CAP_ROUND })
+                for i in 0..7u64 { let y = 94.0 + 30.0 * i.to_f32(); c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(cw, y), ui.canvas.StrokeStyle { width: 1.2, ink: faint(0x4C8FD0, 0.24), caps: ui.CAP_ROUND }) }
+            }
+            put(mut v, "head", 24.0, 10.0) { mut v =>
+                v.col("c", ui.Box { w: .Fixed(cw - 48.0), h: .Fixed(48.0), justify: .Center }) { mut v =>
+                    let big = font(mut v, PT_PAGE, ui.FACE_BOLD, t.text)
+                    v.text("t", fit(x.title, cw - 48.0, PT_PAGE), big)
+                    v.describe_heading()
+                    let small = font(mut v, PT_NOTE, ui.FACE_SEMIBOLD, t.dim)
+                    v.text("p", fit(if x.file.is_empty() { x.platform } else { "${x.platform}  ·  known as ${x.file}" }, cw - 48.0, PT_NOTE), small)
+                }
+            }
+            put(mut v, "cover", 26.0, 82.0) { mut v => let st = v.style(ui.Style { rotation: -2.0 }); v.stack("f", ui.Box { w: .Fixed(186.0), h: .Fixed(186.0), style: st }) { mut v => frame(s, t, x.art, x.title, x.console, 186.0, mut v) } }
+            for i in 0..std.num.min<u64>(x.facts.len(), 6) {
+                let size: f32 = 70.0
+                put(mut v, "k$i", 238.0 + 116.0 * (i % 3).to_f32(), 78.0 + 106.0 * (i / 3).to_f32()) { mut v =>
+                    v.col("c", ui.Box { w: .Fixed(110.0), h: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+                        stamp_(s, t, i, x.facts[i].1, size, mut v)
+                        let how = x.facts[i].1.clone()
+                        let ink = centered(mut v, PT_NOTE, ui.FACE_BOLD, if how == "have" || how == "landed" { t.text } else { t.dim })
+                        v.text_box("t", x.facts[i].0, .Fixed(110.0), .Hug, ink)
+                        let more_ = match how { "looking" => "Looking", "nobody" => "Nobody has it", "closed" => "Needs a card", "off" => "Not wanted", _ => "" }
+                        if !more_.is_empty() { let small = centered(mut v, PT_SMALL, ui.FACE_SEMIBOLD, t.dim); v.text_box("m", more_, .Fixed(110.0), .Hug, small) }
+                    }
+                }
+            }
+        }
+    }
+    if x.part > 0 {
+        let part = v.spring("part", (x.part - 1).to_f32() / 100.0, GLIDE)
+        put(mut v, "part", 14.0, h - 52.0) { mut v => gauge(t, part, 330.0, 34.0, x.note, mut v) }
+    }
+    if !x.mood.is_empty() { put(mut v, "who", w - 176.0, h - 226.0) { mut v => mascot(s, mut v, t, x.mood, 164.0, (-0.9, -0.1)) } }
+}
+
+/// A picture to choose, where it would be.
+priv fn in_place(s: App, x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    let color = bloody.catalogue.folder_color(x.console)
+    let at: Option<u64> = if x.photo.is_empty() { .None } else { s.find_art(x.photo) }
+    let kind = x.section.clone()
+    if kind == "hero" {
+        if at is .Some(i) { fill(mut v, x.photo, s.art[i], w, h, 1.0, true) }
+    } else if kind == "logo" {
+        if !s.about.fanart.is_empty() && s.find_art(s.about.fanart) is .Some(i) { fill(mut v, "fan", s.art[i], w, h, 1.0, true) } else { shaded(mut v, "c", w, h, 0.0, rgb(tint(color, t)), rgb(bloody.theme.mix(tint(color, t), t.back2, 150))) }
+        if at is .Some(i) {
+            let a = s.art[i]
+            let k = less(w * 0.66 / a.w, h * 0.56 / a.h)
+            put(mut v, "logo", (w - a.w * k) / 2.0, h * 0.45 - a.h * k / 2.0) { mut v => let soft = v.style(ui.Style { fade_enter: true, enter_dy: 10.0 }); v.image_styled(x.photo, ui.Size.new(a.w * k, a.h * k), ui.ImageId { raw: a.id.to_u32() }, soft) }
+        }
+    } else {
+        let size: f32 = 292.0
+        put(mut v, "cover", (w - size) / 2.0, 66.0) { mut v =>
+            let st = v.style(ui.Style { rotation: sway(s, 6400, 0, 0.8), fade_enter: true })
+            v.stack("f", ui.Box { w: .Fixed(size), h: .Fixed(size), style: st }) { mut v => frame(s, t, if at is .Some(_) { x.photo } else { x.art }, x.title, x.console, size, mut v) }
+        }
+    }
+    put(mut v, "chips", 14.0, h - 58.0) { mut v =>
+        v.row("r", ui.Box { w: .Hug, h: .Fixed(46.0), gap: 8.0, align: .Center }) { mut v =>
+            pill(bloody.shell.icons.PICTURE, x.note, 0x7DB9FF, 0x4287EE, mut v)
+            if !x.caption.is_empty() { chip(mut v, "from", fit(x.caption, 230.0, PT_BODY), PT_BODY, t.panel, t) }
+        }
+    }
+    if at is .None && !x.mood.is_empty() { put(mut v, "who", w - 190.0, h - 230.0) { mut v => mascot(s, mut v, t, x.mood, 160.0, (-0.9, 0.0)) } }
+}
+
+/// A trophy on a stand.
+priv fn pedestal(s: App, x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    if x.prizes.is_empty() { return }
+    let p = x.prizes[0]
+    let size: f32 = 210.0
+    let left: f32 = 62.0
+    let y: f32 = 92.0
+    let (a, b) = kraft(t)
+    for i in 0..2u64 { put(mut v, "step$i", left - 14.0 - 24.0 * i.to_f32(), y + size + 26.0 * i.to_f32()) { mut v =>
+        let st = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 10.0, tr: 10.0, br: 5.0, bl: 5.0 }), gradient: .Some(ui.Gradient { from: rgb(bloody.theme.mix(a, 0xFFFFFF, if t.dark { 20 } else { 70 })), to: rgb(bloody.theme.mix(b, 0, 20)), vertical: true }), shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.28 })
+        v.rect("s", ui.Box { w: .Fixed(size + 28.0 + 48.0 * i.to_f32()), h: .Fixed(27.0), style: st })
+    } }
+    if p.at > 0 && !s.quiet { for i in 0..5u64 {
+        let k = ((s.ms + i * 540) % 2700).to_f32() / 2700.0
+        put(mut v, "spark$i", left + size * [-0.12f32, 1.02, 0.2, 0.9, 0.52][i], y + size * [0.2f32, 0.1, -0.16, 0.62, -0.2][i]) { mut v =>
+            let st = v.style(ui.Style { opacity: less(k * 4.0, (1.0 - k) * 2.0), rotation: k * 90.0, scale: 0.5 + 0.7 * std.f32.sin(k * 3.14) })
+            v.stack("s", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), style: st }) { mut v => icon(mut v, "i", bloody.shell.icons.STAR, 24.0, 0xFFD54A) }
+        }
+    } }
+    put(mut v, "badge", left, y) { mut v =>
+        let st = v.style(ui.Style { fade_enter: true, enter_dy: 24.0, rotation: if p.at > 0 { sway(s, 5200, 0, 1.6) } else { 0.0 }, anchor_y: 1.0 })
+        v.stack("b${p.badge}${p.name}", ui.Box { w: .Fixed(size), h: .Fixed(size), style: st }) { mut v => badge_(s, t, p, size, mut v) }
+    }
+    let cx = left + size + 62.0
+    let room = w - cx - 30.0
+    put(mut v, "card", cx, 84.0) { mut v =>
+        raised(mut v, t, "c", ui.Box { w: .Fixed(room), h: .Fixed(236.0), gap: 7.0, justify: .Center, pad: ui.Insets.xy(24.0, 14.0) }, R_LARGE, .Col) { mut v =>
+            let inner = room - 48.0
+            let small = font(mut v, PT_BODY, ui.FACE_SEMIBOLD, t.dim)
+            v.text("g", fit(x.platform, inner, PT_BODY), small)
+            let two = reach(p.name, PT_BIG) > inner
+            let big = font(mut v, if two { PT_PAGE } else { PT_BIG }, ui.FACE_BOLD, t.text)
+            v.text_box("n", fit(p.name, inner * if two { 1.8 } else { 1.0 }, if two { PT_PAGE } else { PT_BIG }), .Fixed(inner), .Hug, big)
+            v.describe_heading()
+            let body = font(mut v, PT_ROW, ui.FACE_REGULAR, t.text)
+            if !p.about.is_empty() { v.text_box("a", fit(p.about, inner * 2.7, PT_ROW), .Fixed(inner), .Hug, body) }
+            v.row("pills", ui.Box { w: .Hug, h: .Fixed(38.0), gap: 8.0, align: .Center }) { mut v =>
+                if p.at > 0 { pill(bloody.shell.icons.CHECK, if p.at < 100000 { "Won" } else { won_on(x, p.at) }, 0x6FD69A, 0x1FAF80, mut v) } else { pill(bloody.shell.icons.STAR, "Still to win", 0xAAB0BE, 0x7A8090, mut v) }
+                if p.points > 0 { chip(mut v, "p", "${p.points} points", PT_BODY, t.inset, t) }
+            }
+            let more_ = if p.part == "win" { "This one finishes the game" } else if p.part == "progress" { "A step towards the end of the game" } else if p.hard { "Won the hard way, without save states" } else { "" }
+            if !more_.is_empty() { v.text("m", more_, small) }
+        }
+    }
+    put(mut v, "chips", 14.0, h - 58.0) { mut v =>
+        v.row("r", ui.Box { w: .Hug, h: .Fixed(46.0), gap: 8.0, align: .Center }) { mut v =>
+            pill(bloody.shell.icons.TROPHY, "${x.medal[0]} of ${x.medal[1]}", 0xF6C445, 0xD98A12, mut v)
+            if x.points[1] > 0 { chip(mut v, "p", "${bloody.shop.many(x.points[0])} of ${bloody.shop.many(x.points[1])} points", PT_BODY, t.panel, t) }
+        }
+    }
+    if !x.mood.is_empty() { put(mut v, "who", w - 134.0, 320.0 - 14.0) { mut v => mascot(s, mut v, t, x.mood, 100.0, (-0.9, -0.6)) } }
+}
+
+/// A friend at the window, and what they are playing.
+priv fn at_window(s: App, x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    let (which, color) = look_of(x)
+    let f = bloody.friends.Friend { id: x.title.clone(), name: x.title.clone(), club: .Steam, face: if x.photo.starts_with("u:") { std.text.show(x.photo[2..]) } else { "" }, state: match x.section { "playing" => .Playing, "here" => .Here, "away" => .Away, _ => .Gone } }
+    let (pw, ph): (f32, f32) = (240.0, 256.0)
+    put(mut v, "window", 58.0, 74.0) { mut v =>
+        let st = v.style(ui.Style { fade_enter: true, enter_dy: 20.0 })
+        v.stack("w${x.title}", ui.Box { w: .Fixed(pw), h: .Fixed(ph), style: st }) { mut v =>
+            pane(s, t, .Some(f.clone()), pw, ph, mut v)
+            if x.section != "gone" { put(mut v, "m", pw - 50.0, -22.0) { mut v => popped(mut v, 0.0, sway(s, 1900, 0, 7.0), 78.0) { mut v => print_soft(s, mut v, "p", cut_in(which, color), 78.0) } } }
+        }
+    }
+    put(mut v, "sill", 44.0, 74.0 + ph - 4.0) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(rgb(0xFFFFFF)), radius: 7.0, shadow_blur: 7.0, shadow_dy: 3.0, shadow_alpha: 0.3 })
+        v.rect("s", ui.Box { w: .Fixed(pw + 28.0), h: .Fixed(18.0), style: st })
+    }
+    let cx = 58.0 + pw + 46.0
+    let room = w - cx - 30.0
+    let mine = !x.path.is_empty()
+    put(mut v, "card", cx, if mine { 72.0 } else { 100.0 }) { mut v =>
+        raised(mut v, t, "c", ui.Box { w: .Fixed(room), h: .Hug, gap: 5.0, pad: ui.Insets.xy(24.0, 18.0) }, R_LARGE, .Col) { mut v =>
+            let inner = room - 48.0
+            let big = font(mut v, PT_BIG, ui.FACE_BOLD, t.text)
+            v.text("n", fit(x.title, inner, PT_BIG), big)
+            v.describe_heading()
+            let two = reach(x.note, PT_ROW) > inner
+            let line = font(mut v, PT_ROW, ui.FACE_SEMIBOLD, tint_ink(color, t))
+            v.text_box("l", fit(x.note, inner * if two { 1.85 } else { 1.0 }, PT_ROW), .Fixed(inner), .Hug, line)
+            if !x.caption.is_empty() { let body = font(mut v, PT_BODY, ui.FACE_REGULAR, t.text); v.text_box("d", fit(x.caption, inner * 1.85, PT_BODY), .Fixed(inner), .Hug, body) }
+            let small = font(mut v, PT_BODY, ui.FACE_SEMIBOLD, t.dim)
+            v.text("c", if x.facts.is_empty() { "From ${x.club}" } else { "${x.facts[0].1} points on ${x.club}" }, small)
+        }
+    }
+    if mine {
+        put(mut v, "mine", cx, 252.0) { mut v =>
+            raised(mut v, t, "r", ui.Box { w: .Fixed(room), h: .Fixed(96.0), gap: 14.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }, R_LARGE, .Row) { mut v =>
+                frame(s, t, x.art, x.platform, x.console, 74.0, mut v)
+                v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    let small = font(mut v, PT_BODY, ui.FACE_SEMIBOLD, t.dim)
+                    v.text("h", "You have it too", small)
+                    let ink = font(mut v, PT_ROW, ui.FACE_BOLD, t.text)
+                    v.text("t", fit(x.platform, room - 130.0, PT_ROW), ink)
+                }
+            }
+        }
+    } else if !x.mood.is_empty() { put(mut v, "who", cx + 14.0, h - 188.0) { mut v => mascot(s, mut v, t, x.mood, 120.0, (-0.9, -0.5)) } }
+}
+
+/// The membership card in hand, large, and what it is good for.
+priv fn big_card(s: App, x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    let size: f32 = 440.0
+    put(mut v, "card", (w - size) / 2.0, 62.0 + sway(s, 5200, 0, 3.0)) { mut v =>
+        let st = v.style(ui.Style { fade_enter: true, enter_dy: 24.0, rotation: -3.0 + sway(s, 6800, 700, 1.0) })
+        v.stack("c${x.club}", ui.Box { w: .Fixed(size), h: .Fixed(size * 0.55), style: st }) { mut v => member_card(s, club_of(x.club), x.caption, x.section, size, mut v) }
+    }
+    let wide: f32 = 560.0
+    let two = reach(x.note, PT_ROW) > wide - 48.0
+    let tall: f32 = if two { 74.0 } else { 54.0 }
+    let y = h - 62.0 - tall - 10.0
+    put(mut v, "says", (w - wide) / 2.0, y) { mut v =>
+        raised(mut v, t, "c", ui.Box { w: .Fixed(wide), h: .Fixed(tall), align: .Center, justify: .Center }, R_LARGE, .Col) { mut v =>
+            let ink = centered(mut v, PT_ROW, ui.FACE_SEMIBOLD, t.text)
+            v.text_box("t", fit(x.note, (wide - 48.0) * if two { 1.9 } else { 1.0 }, PT_ROW), .Fixed(wide - 40.0), .Hug, ink)
+        }
+    }
+    if !x.mood.is_empty() { put(mut v, "who", (w + wide) / 2.0 - 78.0, y - 82.0) { mut v => mascot(s, mut v, t, x.mood, 94.0, (-0.7, -0.6)) } }
+}
+
+// What all this needs printed
+
+priv fn online_prints(s: App, t: bloody.theme.Theme, mut out: Vec<(str, u64)>) {
+    let m = s.m
+    out.push((body_of(t), 420))
+    out.push(("s:checkmark:8", 128))
+    for i in [bloody.shell.icons.OPTIONS, bloody.shell.icons.AGAIN] { out.push((cut_out(i, t), 84)) }
+    match m.pod {
+        .Lookup => {
+            if m.desk.pick is .Some(p) {
+                out.push((cut_in(STAMPS[p.kind.place()], STAMP_COLORS[p.kind.place()]), 96))
+                out.push(("s:sleepy_fox:6", 200))
+                let (across, down) = p.kind.board()
+                let from = p.top * across
+                for i in from..std.num.min<u64>(from + across * (down + 1), p.list.len()) { out.push(("u:${p.list[i].thumb}", 360)) }
+                return
+            }
+            if bloody.lookup.tidy(m) { out.push(("s:sleepy_fox:6", 200)) }
+            for i in 0..6u64 { out.push((cut_in(STAMPS[i], STAMP_COLORS[i]), 96)) }
+            out.push((cut_in(bloody.shell.icons.LOOK, LOOK_COLOR), 128))
+            out.push((cut_in(bloody.shell.icons.ALL, 0x2FA3E6), 84))
+            for i in m.desk.top..std.num.min<u64>(m.desk.top + bloody.lookup.ROWS + 1, m.desk.list.len() + 1) { if i > 0 { game_prints(s, m.desk.list[i - 1], mut out) } }
+        }
+        .Prizes => {
+            out.push(("s:game_reward_chest:-12", 200))
+            if bloody.prizes.set(m) is .Some(x) {
+                let from = m.prizes.top * bloody.prizes.ACROSS
+                for i in from..std.num.min<u64>(from + bloody.prizes.ACROSS * (bloody.prizes.DOWN + 1), x.list.len()) { if !x.list[i].badge.is_empty() { out.push(("u:${x.list[i].badge}", 128)) } }
+            }
+        }
+        .Friends => {
+            out.push(("s:hot_cocoa:8", 200))
+            for x in [(bloody.shell.icons.PEOPLE, HOUSE_COLOR), (bloody.shell.icons.TROPHY, GOLD), (bloody.shell.icons.PAD, 0x4C7FC4u32), (bloody.shell.icons.PAD, 0x1FAF80u32), (bloody.shell.icons.HOME, 0x2FA3E6u32), (bloody.shell.icons.MOON, 0x7C6CF5u32)] { out.push((cut_in(x.0, x.1), 96)) }
+            let from = m.house.top * bloody.friends.ACROSS
+            for i in from..std.num.min<u64>(from + bloody.friends.ACROSS * (bloody.friends.DOWN + 1), m.house.list.len()) { let f = m.house.all[m.house.list[i]]; if !f.face.is_empty() { out.push(("u:${f.face}", 200)) } }
+        }
+        _ => {
+            for i in 0..4u64 { out.push((cut_in(CLUB_ICONS[i], CLUB_COLORS[i].1), 84)) }
+            out.push((cut_out(bloody.shell.icons.BIN, t), 84))
+            for x in [(bloody.shell.icons.GLOBE, 0x2FA3E6u32), (bloody.shell.icons.KEY, 0xF29A1Fu32), (bloody.shell.icons.PEN, 0x7C6CF5u32), (bloody.shell.icons.DOOR, 0x1FAF80u32), (bloody.shell.icons.HAND, 0x7A8090u32), (bloody.shell.icons.PEOPLE, HOUSE_COLOR), (bloody.shell.icons.LOOK, LOOK_COLOR)] { out.push((cut_in(x.0, x.1), 128)) }
+        }
+    }
+}
+
+/// A game's cover, or the tile that stands in for it.
+priv fn game_prints(s: App, game: u64, mut out: Vec<(str, u64)>) {
+    let g = s.m.games[game]
+    let id = s.m.platforms[g.platform].id.clone()
+    if g.art.is_empty() { out.push((tile_of(console_icon(id), bloody.catalogue.folder_color(id)), 224)) } else { out.push((g.art.clone(), 256)) }
+}
+
+priv fn visit_prints(s: App, x: bloody.beside.Side, mut out: Vec<(str, u64)>) {
+    let t = x.theme.clone()
+    let (which, color) = look_of(x)
+    if !x.mood.is_empty() { out.push((body_of(t), 420)) }
+    if !x.console.is_empty() && x.art.is_empty() { out.push((tile_of(console_icon(x.console), bloody.catalogue.folder_color(x.console)), 224)) }
+    match x.kind {
+        "card" => for i in 0..6u64 { out.push((cut_in(STAMPS[i], STAMP_COLORS[i]), 200)) }
+        "choice" => {
+            if !x.photo.is_empty() { out.push((x.photo.clone(), if x.section == "hero" { 1440 } else { 900 })) }
+            if x.section == "logo" && !s.about.fanart.is_empty() { out.push((s.about.fanart.clone(), 1440)) }
+        }
+        _ => {
+            scene_prints(mut out, which, color, t)
+            if x.kind == "friend" { out.push((cut_in(which, color), 200)); if !x.photo.is_empty() { out.push((x.photo.clone(), 420)) } }
+            if x.kind == "prize" { for p in x.prizes { if !p.badge.is_empty() { out.push(("u:${p.badge}", 256)) } } }
+            if x.kind == "club" { out.push(("s:checkmark:8", 220)) }
+        }
+    }
+}

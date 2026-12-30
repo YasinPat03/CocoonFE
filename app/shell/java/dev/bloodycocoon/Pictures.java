@@ -11,8 +11,8 @@ final class Pictures {
      * u16 key length, key, u16 width, u16 height, RGBA. Null when there is no such picture.
      *
      * The key is a path, "blur:" and a path, "f:", how round, whether dark, a theme's frame folder, "|" and a path,
-     * "i:" and a path without its ending, "shop:" and a theme, "h:" and
-     * a theme for its preview on white card, "p:" and what to make of a photo, "v:" and a cover for a record, or something for {@link Press}.
+     * "i:" and a path without its ending, "shop:" and a theme, "u:" and the address of a picture elsewhere, "h:" and
+     * a theme for its preview on white card, "a:" and an app for {@link Apps#icon}, "p:" and what to make of a photo, "v:" and a cover for a record, or something for {@link Press}.
      */
     static byte[] load(String key, int size) {
         if (key.startsWith("f:")) {
@@ -31,6 +31,11 @@ final class Pictures {
             String at = Shop.preview(key.substring(5));
             return at == null ? null : pack(key, decode(at, size), size);
         }
+        if (key.startsWith("u:")) {
+            String at = Ask.picture(key.substring(2));
+            return at == null ? null : pack(key, decode(at, size), size);
+        }
+        if (key.startsWith("a:")) return pack(key, Apps.icon(key.substring(2), size), size);
         if (key.startsWith("p:")) {
             String[] p = key.substring(2).split("\n", 6);
             Bitmap photo = decode(p[5], size);

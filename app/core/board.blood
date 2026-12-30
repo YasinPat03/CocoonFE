@@ -1,7 +1,7 @@
 /// The home screen: games, consoles, folders and widgets of any size on pages of cells.
 namespace bloody.board
 
-@derive(Eq) pub enum Kind { Game(str), Folder(str), Console(str), Clock, Recent, Last, Week, Random, Picture(str), App(u64), Snaps, Tune }
+@derive(Eq) pub enum Kind { Game(str), Folder(str), Console(str), Clock, Recent, Last, Week, Random, Picture(str), App(u64), Snaps, Tune, Launch(str) }
 
 /// A place in cells.
 @derive(Copy, Eq) pub struct Spot { pub page: u64, pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
@@ -18,7 +18,7 @@ pub fn Kind.word(k: Kind) -> str {
     match k {
         .Game(key) => "game:$key", .Folder(name) => "folder:$name", .Console(id) => "console:$id", .Clock => "clock", .Recent => "recent", .Last => "last"
         .Week => "week", .Random => "random", .Picture(path) => "picture:$path", .App(id) => "app:$id"
-        .Snaps => "snaps", .Tune => "tune"
+        .Snaps => "snaps", .Tune => "tune", .Launch(id) => "launch:$id"
     }
 }
 
@@ -35,6 +35,7 @@ pub fn kind_of(word: str) -> Option<Kind> {
         let id = std.num.parse_u64(n) ?? 0
         return if id > 0 { .Some(.App(id)) } else { .None }
     }
+    if after(word, "launch:") is .Some(id) { return .Some(.Launch(id)) }
     match word {
         "clock" => .Some(.Clock), "recent" => .Some(.Recent), "last" => .Some(.Last), "week" => .Some(.Week), "random" => .Some(.Random)
         "snaps" => .Some(.Snaps), "tune" => .Some(.Tune)

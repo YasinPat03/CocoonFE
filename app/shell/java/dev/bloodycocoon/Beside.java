@@ -92,11 +92,15 @@ public final class Beside extends Activity {
     @Override protected void onResume() {
         super.onResume();
         shown = true;
+        MainActivity main = MainActivity.current.get();
+        if (main != null) { main.arrived(); main.drift(); }
     }
 
     // Android may stop a covered window only seconds later, but pauses it at once.
     @Override protected void onPause() {
         shown = false;
+        MainActivity main = MainActivity.current.get();
+        if (main != null) main.drift();
         super.onPause();
     }
 

@@ -1,0 +1,266 @@
+/// The trophies a game can be won for, from RetroAchievements and Steam.
+namespace bloody.prizes
+
+pub struct Prize {
+    pub name: str, pub about: str = ""
+    /// Where its picture is. Those not won yet have one of their own.
+    pub badge: str = ""
+    pub points: u64 = 0
+    /// When it was won, or 0.
+    pub at: u64 = 0
+    /// Won the hard way, without saving and loading.
+    pub hard: bool = false
+    /// It takes one closer to the end of the game: "progress" or "win".
+    pub part: str = ""
+}
+
+@derive(Copy, Eq) pub enum State { Asking, Open, Nothing, Failed }
+
+/// The trophies of one game.
+pub struct Set { pub key: str, pub state: State = .Asking, pub title: str = "", pub list: Vec<Prize> = [], pub steam: bool = false, pub since: u64 = 0, pub why: str = "" }
+
+/// A name another game's trophies go by.
+pub struct Cabinet {
+    /// The sets asked for lately, the newest last.
+    pub sets: Vec<Set> = []
+    pub key: str = ""
+    pub sel: u64 = 0
+    pub top: u64 = 0
+}
+
+@derive(Eq) pub enum Do { Look(u64), Row(u64), Options, Again, Wrong, Named, Tie { key: str, id: str }, Page, Clubs }
+
+pub const ACROSS: u64 = 7
+pub const DOWN: u64 = 4
+const KEPT: u64 = 40
+
+pub fn won(s: Set) -> u64 { let n: u64 = 0; for p in s.list { if p.at > 0 { n += 1 } }; n }
+pub fn points(s: Set) -> (u64, u64) { let (a, b) = (0u64, 0u64); for p in s.list { b += p.points; if p.at > 0 { a += p.points } }; (a, b) }
+
+pub fn find(m: bloody.model.Model, key: str) -> Option<u64> { for i in 0..m.prizes.sets.len() { if m.prizes.sets[i].key == key { return .Some(i) } }; .None }
+
+priv fn from_steam(m: bloody.model.Model, game: u64) -> bool { let f = std.text.lower(m.games[game].file); f.ends_with(".steam") || f.ends_with(".steamappid") }
+
+/// The club that has this game's trophies, if any does.
+pub fn club(m: bloody.model.Model, game: u64) -> Option<bloody.clubs.Club> {
+    if from_steam(m, game) { return .Some(.Steam) }
+    if m.platforms[m.games[game].platform].cheevos.is_empty() { .None } else { .Some(.Cheevos) }
+}
+
+/// Asks for a game's trophies unless they are here.
+pub fn want(mut m: bloody.model.Model, game: u64) {
+    let .Some(c) = club(m, game) else { return }
+    if !m.wallet.member(c) { return }
+    let key = m.games[game].key.clone()
+    if find(m, key) is .Some(i) {
+        let s = m.prizes.sets[i]
+        // One that failed is asked for again after a while.
+        if !(s.state is .Failed) || m.now < s.since + 60 { return }
+        let _ = try m.prizes.sets.remove(i)
+    }
+    m.prizes.sets.push(Set { key: key.clone(), steam: c is .Steam, since: m.now })
+    while m.prizes.sets.len() > KEPT { let _ = try m.prizes.sets.remove(0) }
+    m.out.push(.Map([bloody.model.pair("do", .Text("prizes")), bloody.model.pair("job", bloody.lookup.job(m, game, [], false))]))
+}
+
+/// The game whose trophies are of interest right now: the one whose facts are open.
+pub fn follow(mut m: bloody.model.Model) {
+    if m.pod is .Prizes { if m.find_game(m.prizes.key) is .Some(g) { want(mut m, g) }; return }
+    if m.info is .Some(i) { let g = i.game; want(mut m, g); return }
+    if m.peek is .Some(_) && m.pod is .None && m.current() is .Some(g) { want(mut m, g) }
+}
+
+pub fn open(mut m: bloody.model.Model, game: u64) {
+    m.menus.clear()
+    m.peek = .None
+    m.info = .None
+    m.pod = .Prizes
+    if m.prizes.key != m.games[game].key { m.prizes.sel = 0; m.prizes.top = 0 }
+    m.prizes.key = m.games[game].key.clone()
+}
+
+pub fn set(m: bloody.model.Model) -> Option<Set> { if find(m, m.prizes.key) is .Some(i) { .Some(m.prizes.sets[i].clone()) } else { .None } }
+pub fn current(m: bloody.model.Model) -> Option<Prize> { if set(m) is .Some(s) && m.prizes.sel < s.list.len() { .Some(s.list[m.prizes.sel].clone()) } else { .None } }
+
+pub fn settle(mut m: bloody.model.Model) {
+    let line = m.prizes.sel / ACROSS
+    if line < m.prizes.top { m.prizes.top = line } else if line >= m.prizes.top + DOWN { m.prizes.top = line + 1 - DOWN }
+}
+
+pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
+    let n = if set(m) is .Some(s) { s.list.len() } else { 0 }
+    let at = m.prizes.sel
+    match b {
+        .Left => if at > 0 { m.prizes.sel = at - 1 }
+        .Right => if at + 1 < n { m.prizes.sel = at + 1 }
+        .Up => if at >= ACROSS { m.prizes.sel = at - ACROSS }
+        .Down => if at + ACROSS < n { m.prizes.sel = at + ACROSS } else if n > 0 && at / ACROSS < (n - 1) / ACROSS { m.prizes.sel = n - 1 }
+        .Accept => if n == 0 { act(mut m, if closed(m) { .Clubs } else if set(m) is .Some(s) && s.state is .Nothing { .Wrong } else { .Again }) }
+        .Arrange => if !closed(m) { act(mut m, .Again) }
+        .Mark | .Menu => act(mut m, .Options)
+        .Back => m.leave()
+        _ => {}
+    }
+    settle(mut m)
+}
+
+/// The game's club has yet to be joined.
+pub fn closed(m: bloody.model.Model) -> bool { if m.find_game(m.prizes.key) is .Some(g) && club(m, g) is .Some(c) { !m.wallet.member(c) } else { false } }
+
+/// The club knew the card, and stopped accepting it.
+pub fn turned_away(m: bloody.model.Model) -> bool { if m.find_game(m.prizes.key) is .Some(g) && club(m, g) is .Some(c) { m.wallet.lost(c) } else { false } }
+
+pub fn touch(mut m: bloody.model.Model, at: u64) { m.prizes.sel = at; settle(mut m) }
+
+pub fn act(mut m: bloody.model.Model, d: Do) {
+    match d {
+        .Look(g) => open(mut m, g)
+        .Row(i) => touch(mut m, i)
+        .Again => {
+            m.menus.clear()
+            let key = m.prizes.key.clone()
+            m.prizes.sets.retain { s => s.key != key }
+            m.order("prizes forget", [("key", key)])
+        }
+        .Clubs => { let steam = m.find_game(m.prizes.key) is .Some(g) && from_steam(m, g); m.leave(); bloody.clubs.open(mut m, .Some(if steam { .Steam } else { .Cheevos })) }
+        .Wrong => {
+            m.menus.clear()
+            if m.find_game(m.prizes.key) is .Some(g) { m.toast = "Looking for its cousins"; m.out.push(.Map([bloody.model.pair("do", .Text("prizes cousins")), bloody.model.pair("job", bloody.lookup.job(m, g, [], false))])) }
+        }
+        .Named => { let title = if m.find_game(m.prizes.key) is .Some(g) { std.text.lower(m.games[g].title) } else { "" }; m.write("What is it called there?", "cousins:${m.prizes.key}", title) }
+        .Tie { key, id } => {
+            m.menus.clear()
+            m.saved.tie(key, id)
+            // What was won there says nothing about the other game.
+            m.saved.medals.retain { x => x.key != key }
+            m.dirty = true
+            m.prizes.sets.retain { s => s.key != key }
+            m.prizes.sel = 0
+        }
+        .Page => { m.menus.clear(); if m.find_game(m.prizes.key) is .Some(g) { m.out.push(.Map([bloody.model.pair("do", .Text("prizes page")), bloody.model.pair("job", bloody.lookup.job(m, g, [], false))])) } }
+        .Options => {
+            let rows: Vec<bloody.model.Row> = []
+            let g = m.find_game(m.prizes.key)
+            if closed(m) { rows.push(bloody.model.row("Membership cards", "", .Prize(.Clubs))) } else {
+                rows.push(bloody.model.row("Look again", "", .Prize(.Again)))
+                if g is .Some(i) && !from_steam(m, i) { rows.push(bloody.model.row("Wrong game?", "Pick the right one", .Prize(.Wrong))) }
+                if set(m) is .Some(s) && s.state is .Open { rows.push(bloody.model.row("See its page", if s.steam { "Steam" } else { "RetroAchievements" }, .Prize(.Page))) }
+            }
+            if g is .Some(i) { rows.push(bloody.model.row("Play", m.games[i].title, .Play(i))) }
+            m.show_menu("Trophies", move rows)
+        }
+    }
+}
+
+priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
+
+/// A game's trophies, or word that there are none, or games with names like it.
+pub fn news(mut m: bloody.model.Model, n: cocoon.node.Node) {
+    let key = bloody.catalogue.text(n, "key")
+    let state = bloody.catalogue.text(n, "state")
+    if state == "cousins" {
+        if !(m.pod is .Prizes) || m.prizes.key != key || m.keys is .Some(_) { return }
+        m.menus.clear()
+        m.toast = ""
+        let rows: Vec<bloody.model.Row> = [bloody.model.row(bloody.catalogue.text(x, "title"), bloody.catalogue.text(x, "count"), .Prize(.Tie { key: key.clone(), id: bloody.catalogue.text(x, "id") })) for x in n.items_at("list")]
+        // Nothing to pick from, so the only thing left is another name.
+        if rows.is_empty() && m.saved.set_of(key).is_empty() { m.toast = "No game goes by that name"; act(mut m, .Named); return }
+        rows.push(bloody.model.row("Search by name", "", .Prize(.Named)))
+        if !m.saved.set_of(key).is_empty() { rows.push(bloody.model.row("Let it guess again", "", .Prize(.Tie { key: key.clone(), id: "" }))) }
+        m.show_menu("Whose trophies are these?", move rows)
+        return
+    }
+    let .Some(i) = find(m, key) else { return }
+    // Somebody moved on before it was asked for.
+    if state == "skipped" { let _ = try m.prizes.sets.remove(i); return }
+    if state != "open" { m.prizes.sets[i].state = if state == "none" { .Nothing } else { .Failed }; m.prizes.sets[i].since = m.now; m.prizes.sets[i].why = bloody.catalogue.text(n, "why"); return }
+    let list: Vec<Prize> = [Prize { name: bloody.catalogue.text(x, "name"), about: bloody.catalogue.text(x, "about"), badge: bloody.catalogue.text(x, "badge"), points: number(x, "points"), at: number(x, "at"), hard: bloody.catalogue.text(x, "hard") == "True", part: bloody.catalogue.text(x, "part") } for x in n.items_at("list")]
+    // The latest first, and then the rest in the order the game has them.
+    let order: Vec<u64> = [i for i in 0..list.len()]
+    order.sort_by { a, b => if list[a].at == list[b].at { a.cmp(b) } else { list[b].at.cmp(list[a].at) } }
+    m.prizes.sets[i].list = [list[k].clone() for k in order]
+    m.prizes.sets[i].title = bloody.catalogue.text(n, "title")
+    m.prizes.sets[i].state = if list.is_empty() { .Nothing } else { .Open }
+    let got = won(m.prizes.sets[i])
+    let of = list.len()
+    if of > 0 && m.saved.medal(key) != (got, of) { m.saved.win(key, got, of); m.dirty = true }
+}
+
+/// A game was played, so there may be new ones.
+pub fn played(mut m: bloody.model.Model, key: str) {
+    if find(m, key) is .None { return }
+    m.prizes.sets.retain { s => s.key != key }
+    m.order("prizes forget", [("key", key.clone())])
+}
+
+priv fn case() -> bloody.model.Model {
+    let m = bloody.model.Model { granted: true, ready: true, scanned: true, online: true, now: 100000 }
+    m.platforms = [bloody.catalogue.Platform { id: "gba", name: "GBA", color: 0, libretro: [], ignore: [], folders: [], players: [], cheevos: [5] }, bloody.catalogue.Platform { id: "windows", name: "Windows", color: 0, libretro: [], ignore: [], folders: [], players: [] }]
+    for x in [("gba/a.gba", "a.gba", 0u64), ("windows/b.steam", "b.steam", 1u64)] { m.games.push(bloody.library.Game { key: x.0.clone(), path: "/r/${x.0}", file: x.1.clone(), title: x.1.clone(), platform: x.2, art: "" }) }
+    m
+}
+priv fn say(mut m: bloody.model.Model, s: str) { news(mut m, cocoon.node.from_json(std.bytes.of_str(s)) catch { _ => .Null }) }
+
+test "asks the right club once, and only its members" {
+    let m = case()
+    assert club(m, 0) == .Some(.Cheevos) && club(m, 1) == .Some(.Steam)
+    open(mut m, 0)
+    follow(mut m)
+    assert m.out.is_empty() && closed(m)
+    m.press(.Accept)
+    assert m.pod is .Clubs && m.wallet.open && m.wallet.sel == 0
+    m.wallet.cards[0].state = .In
+    open(mut m, 0)
+    m.out.clear()
+    follow(mut m)
+    follow(mut m)
+    assert m.out.len() == 1 && m.prizes.sets.len() == 1
+    say(mut m, "{\"key\":\"gba/a.gba\",\"state\":\"skipped\"}")
+    assert m.prizes.sets.is_empty()
+}
+
+priv fn card(mut m: bloody.model.Model, state: str) { bloody.clubs.news(mut m, cocoon.node.from_json(std.bytes.of_str("{\"cards\":[{\"of\":\"cheevos\",\"state\":\"$state\",\"filled\":[\"0\",\"1\"]}]}")) catch { _ => .Null }) }
+
+test "a card that is turned away says so once" {
+    let m = case()
+    card(mut m, "asking")
+    card(mut m, "in")
+    open(mut m, 0)
+    m.toast = ""
+    card(mut m, "lost")
+    // The page it matters to explains it, so there is no need to pop up over it.
+    assert turned_away(m) && closed(m) && m.toast == ""
+    m.leave()
+    card(mut m, "in")
+    card(mut m, "lost")
+    assert !m.toast.is_empty() && m.mood() == "oops"
+}
+
+test "the latest trophies come first, and are remembered" {
+    let m = case()
+    m.wallet.cards[0].state = .In
+    open(mut m, 0)
+    follow(mut m)
+    say(mut m, "{\"key\":\"gba/a.gba\",\"state\":\"open\",\"title\":\"A\",\"list\":[{\"name\":\"one\",\"points\":5},{\"name\":\"two\",\"points\":10,\"at\":50},{\"name\":\"three\",\"points\":1,\"at\":90,\"hard\":true}]}")
+    let .Some(s) = set(m) else { assert false; return }
+    assert [p.name.clone() for p in s.list] == ["three", "two", "one"] && won(s) == 2 && points(s) == (11, 16) && m.saved.medal("gba/a.gba") == (2, 3)
+    m.press(.Right)
+    assert current(m) is .Some(p) && p.name == "two"
+    played(mut m, "gba/a.gba")
+    assert m.prizes.sets.is_empty()
+    follow(mut m)
+    say(mut m, "{\"key\":\"gba/a.gba\",\"state\":\"none\"}")
+    assert set(m) is .Some(t) && t.state is .Nothing && m.saved.medal("gba/a.gba") == (2, 3)
+    m.out.clear()
+    m.press(.Accept)
+    assert m.out.len() == 1
+    say(mut m, "{\"key\":\"gba/a.gba\",\"state\":\"cousins\",\"list\":[{\"title\":\"Aa\",\"id\":7,\"count\":12}]}")
+    assert m.menus.len() == 1 && m.menus[0].rows.len() == 2
+    m.menus.clear()
+    say(mut m, "{\"key\":\"gba/a.gba\",\"state\":\"cousins\",\"list\":[]}")
+    assert m.menus.is_empty() && m.keys is .Some(_)
+    m.keys = .None
+    say(mut m, "{\"key\":\"gba/a.gba\",\"state\":\"cousins\",\"list\":[{\"title\":\"Aa\",\"id\":7,\"count\":12}]}")
+    m.press(.Accept)
+    assert m.saved.set_of("gba/a.gba") == "7" && m.prizes.sets.is_empty() && m.saved.medal("gba/a.gba") == (0, 0)
+}

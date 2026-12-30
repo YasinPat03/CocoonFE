@@ -14,12 +14,15 @@ pub struct Platform {
     pub id: str
     pub name: str
     pub color: u32
-    /// The system's folder on thumbnails.libretro.com, or empty.
-    pub libretro: str
+    /// The system's folders on thumbnails.libretro.com.
+    pub libretro: Vec<str>
     /// Endings the platform never takes.
     pub ignore: Vec<str>
     pub folders: Vec<str>
     pub players: Vec<Player>
+    /// Its number at IGDB or 0, and its numbers at RetroAchievements.
+    pub igdb: u64 = 0
+    pub cheevos: Vec<u64> = []
 }
 
 const RED: u32 = 0xE5484D
@@ -98,13 +101,17 @@ pub fn read(bytes: [u8]) -> Vec<Platform> {
         let id = text(p, "id")
         let name = text(p, "name")
         let folders: Vec<str> = [plain(id), plain(name)]
-        let libretro = ""
+        let libretro: Vec<str> = []
+        let igdb: u64 = 0
+        let cheevos: Vec<u64> = []
         if p.get("scrape") is .Some(s) {
-            libretro = text(s, "libretro")
-            for key in ["libretro", "launchbox"] {
-                let f = plain(text(s, key))
+            libretro = one_or_more(s, "libretro")
+            igdb = std.num.parse_u64(text(s, "igdb")) ?? 0
+            for x in one_or_more(s, "retroachievements") { let n = std.num.parse_u64(x) ?? 0; if n > 0 { cheevos.push(n) } }
+            for key in ["libretro", "launchbox"] { for x in one_or_more(s, key) {
+                let f = plain(x)
                 if !f.is_empty() { folders.push(f) }
-            }
+            } }
         }
         if p.get("extra") is .Some(x) {
             for f in x.names_at("folderAliases") { folders.push(plain(f)) }
@@ -124,9 +131,14 @@ pub fn read(bytes: [u8]) -> Vec<Platform> {
             })
         }
         let ignore = endings(text(p, "acceptedFilenameRegex")) ?? []
-        all.push(Platform { id, name, color, libretro, ignore: move ignore, folders: move folders, players: move players })
+        all.push(Platform { id, name, color, libretro: move libretro, ignore: move ignore, folders: move folders, players: move players, igdb, cheevos: move cheevos })
     }
     all
+}
+
+/// What a key holds, which may be one thing or a list of them.
+priv fn one_or_more(n: cocoon.node.Node, key: str) -> Vec<str> {
+    match n.get(key) { .Some(.List(_)) => n.names_at(key), .None => [], _ => [text(n, key)] }
 }
 
 pub fn text(n: cocoon.node.Node, key: str) -> str {
@@ -172,4 +184,10 @@ test "reads the endings out of the patterns the tools write" {
     assert endings(r"^(?!(?:\._|\.).*).*(?<!bml|TXT)$") == .Some(["bml", "txt"])
     assert endings(r"^(?!(?:\._|\.).*).*$") == .Some([])
     assert endings("abc") is .None
+}
+
+test "a console may have one name elsewhere or several" {
+    let all = read(b"{\"platforms\":[{\"id\":\"n3ds\",\"name\":\"3DS\",\"scrape\":{\"igdb\":37,\"retroachievements\":[62,5],\"libretro\":[\"Nintendo - Nintendo 3DS\",\"Nintendo - Nintendo 3DS (Digital)\"]}},{\"id\":\"gba\",\"name\":\"GBA\",\"scrape\":{\"retroachievements\":5,\"libretro\":\"Nintendo - Game Boy Advance\"}}]}")
+    assert all[0].libretro.len() == 2 && all[0].cheevos == [62, 5] && all[0].igdb == 37 && all[0].folders.contains("nintendonintendo3ds")
+    assert all[1].libretro == ["Nintendo - Game Boy Advance"] && all[1].cheevos == [5] && all[1].igdb == 0
 }

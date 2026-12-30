@@ -2,7 +2,7 @@
 namespace bloody.store
 
 @derive(Copy, Eq) pub enum Layout { Pages, Scroll, Row, Flow }
-@derive(Copy, Eq) pub enum Sort { Name, Recent, Most }
+@derive(Copy, Eq) pub enum Sort { Name, Recent, Most, New, Console }
 
 pub struct Folder { pub name: str, pub games: Vec<str> }
 pub struct Stat { pub key: str, pub plays: u64, pub secs: u64, pub last: u64 }
@@ -31,8 +31,24 @@ pub struct Saved {
     /// Keeps the background from moving.
     pub still: bool = false
     pub mute: bool = false
-    /// Swaps A with B and X with Y.
+    /// Swaps A with B, and X with Y.
     pub flip: bool = false
+    pub flop: bool = false
+    /// The buttons as they were before they followed Cocoon: L1 and R1 change section, and X moves or sorts.
+    pub classic: bool = false
+    /// Tenths of full volume, for the menu sounds and for a theme's music.
+    pub loud: u64 = 10
+    pub tunes: u64 = 6
+    /// A small buzz with each move.
+    pub buzz: bool = true
+    /// A shows the facts about a game before it plays it.
+    pub facts: bool = false
+    /// Leaves the names of X and Y out of the corners.
+    pub bare: bool = false
+    /// Writes how full the battery is beside its picture.
+    pub percent: bool = false
+    /// Games that somebody saw the end of.
+    pub done: Vec<str> = []
     /// Sends the buddy away.
     pub alone: bool = false
     pub music: bool = false
@@ -58,7 +74,19 @@ pub struct Saved {
     pub seen: Vec<str> = []
     /// Game videos: 0 for none, 1 without sound, 2 with it.
     pub films: u64 = 1
+    /// What not to look for: "logo" and so on.
+    pub skipped: Vec<str> = []
+    /// What a game is called when its file doesn't say so, and the set of trophies that was picked for it.
+    pub names: Vec<Choice> = []
+    pub sets: Vec<Choice> = []
+    /// How many trophies were won, of how many.
+    pub medals: Vec<Medal> = []
+    /// Apps kept at the front of All apps, and those that don't show there, by their components.
+    pub pinned_apps: Vec<str> = []
+    pub hidden_apps: Vec<str> = []
 }
+
+pub struct Medal { pub key: str, pub got: u64, pub of: u64 }
 
 /// Sessions shorter than this were a launch that went nowhere.
 const SHORTEST: u64 = 5
@@ -66,6 +94,8 @@ const SHORTEST: u64 = 5
 const LONGEST: u64 = 12 * 3600
 /// Sessions kept to tell which game a picture is of.
 const SESSIONS: u64 = 400
+/// Days that keep their own count.
+const KEEP_DAYS: u64 = 400
 
 pub fn Saved.stat(s: Saved, key: str) -> Option<u64> {
     for i in 0..s.stats.len() {
@@ -102,13 +132,21 @@ pub fn Saved.finish(mut s: Saved, now: u64, away: u64, tz: i64) {
     s.sessions.push(Session { key: key.clone(), since, until: now })
     while s.sessions.len() > SESSIONS { let _ = try s.sessions.remove(0) }
     let day = day_of(now, tz)
+    // What was played before midnight counts for the day before.
+    let today = std.num.min<u64>(secs, (std.num.max<i64>(now.to_i64() + tz, 0).to_u64()) % 86400)
+    if secs > today && day > 0 { s.spend(day - 1, key, secs - today); if today > 0 { s.spend(day, key, today) } } else { s.spend(day, key, secs) }
+    // Nothing looks further back than this.
+    s.days.retain { d => d.day + KEEP_DAYS > day }
+}
+
+priv fn Saved.spend(mut s: Saved, day: u64, key: str, secs: u64) {
     for i in 0..s.days.len() {
         if s.days[i].day == day && s.days[i].key == key {
             s.days[i].secs += secs
             return
         }
     }
-    s.days.push(Day { day, key, secs })
+    s.days.push(Day { day, key: key.clone(), secs })
 }
 
 /// The game that was played at a moment, or empty.
@@ -171,6 +209,27 @@ pub fn Saved.stick(mut s: Saved, of: str, sticker: str) {
     if !sticker.is_empty() { s.stickers.push(Choice { of: of.clone(), player: sticker.clone() }) }
 }
 
+/// What the person says a game is called, or empty.
+pub fn Saved.called(s: Saved, key: str) -> str { for c in s.names { if c.of == key { return c.player.clone() } }; "" }
+pub fn Saved.call(mut s: Saved, key: str, name: str) {
+    s.names.retain { c => c.of != key }
+    if !name.is_empty() { s.names.push(Choice { of: key.clone(), player: name.clone() }) }
+}
+
+/// The set of trophies picked for a game, or empty.
+pub fn Saved.set_of(s: Saved, key: str) -> str { for c in s.sets { if c.of == key { return c.player.clone() } }; "" }
+pub fn Saved.tie(mut s: Saved, key: str, set: str) {
+    s.sets.retain { c => c.of != key }
+    if !set.is_empty() { s.sets.push(Choice { of: key.clone(), player: set.clone() }) }
+}
+
+/// Trophies won and how many there are, as far as is known.
+pub fn Saved.medal(s: Saved, key: str) -> (u64, u64) { for x in s.medals { if x.key == key { return (x.got, x.of) } }; (0, 0) }
+pub fn Saved.win(mut s: Saved, key: str, got: u64, of: u64) {
+    s.medals.retain { x => x.key != key }
+    s.medals.push(Medal { key: key.clone(), got, of })
+}
+
 pub fn Saved.choose(mut s: Saved, of: str, player: str) {
     s.choices.retain { c => c.of != of }
     s.choices.push(Choice { of: of.clone(), player: player.clone() })
@@ -221,7 +280,16 @@ pub fn Saved.write(s: Saved) -> Vec<u8> {
         pair("music", count(if s.music { 1 } else { 0 })),
         pair("stickers", .List([.Map([pair("of", .Text(c.of.clone())), pair("sticker", .Text(c.player.clone()))]) for c in s.stickers])),
         pair("boards", .List([.Map([pair("columns", count(b.columns)), pair("items", .List([place(i) for i in b.items]))]) for b in s.boards])),
-        pair("sort", .Text(match s.sort { .Name => "name", .Recent => "recent", .Most => "most" })),
+        pair("flop", count(if s.flop { 1 } else { 0 })),
+        pair("classic", count(if s.classic { 1 } else { 0 })),
+        pair("loud", count(s.loud)),
+        pair("tunes", count(s.tunes)),
+        pair("buzz", count(if s.buzz { 1 } else { 0 })),
+        pair("facts", count(if s.facts { 1 } else { 0 })),
+        pair("bare", count(if s.bare { 1 } else { 0 })),
+        pair("percent", count(if s.percent { 1 } else { 0 })),
+        pair("done", words(s.done)),
+        pair("sort", .Text(match s.sort { .Name => "name", .Recent => "recent", .Most => "most", .New => "new", .Console => "console" })),
         pair("favourites", words(s.favourites)),
         pair("hidden", words(s.hidden)),
         pair("folders", .List([.Map([pair("name", .Text(f.name.clone())), pair("games", words(f.games))]) for f in s.folders])),
@@ -237,6 +305,12 @@ pub fn Saved.write(s: Saved) -> Vec<u8> {
         pair("note", .Text(p.note.clone())), pair("stuck", stuck_node(p.stuck))]) for p in s.pages])))
     out.push(pair("seen", words(s.seen)))
     out.push(pair("films", count(s.films)))
+    out.push(pair("skipped", words(s.skipped)))
+    out.push(pair("names", .List([.Map([pair("of", .Text(c.of.clone())), pair("name", .Text(c.player.clone()))]) for c in s.names])))
+    out.push(pair("sets", .List([.Map([pair("of", .Text(c.of.clone())), pair("set", .Text(c.player.clone()))]) for c in s.sets])))
+    out.push(pair("medals", .List([.Map([pair("key", .Text(x.key.clone())), pair("got", count(x.got)), pair("of", count(x.of))]) for x in s.medals])))
+    out.push(pair("pinned_apps", words(s.pinned_apps)))
+    out.push(pair("hidden_apps", words(s.hidden_apps)))
     if s.running is .Some(r) {
         out.push(pair("running", .Map([pair("key", .Text(r.key.clone())), pair("since", count(r.since))])))
     }
@@ -260,6 +334,16 @@ pub fn read(bytes: [u8]) -> Option<Saved> {
     s.still = number(n, "still") == 1
     s.mute = number(n, "mute") == 1
     s.flip = number(n, "flip") == 1
+    // One switch used to swap both pairs.
+    s.flop = if n.has("flop") { number(n, "flop") == 1 } else { s.flip }
+    s.classic = number(n, "classic") == 1
+    if n.has("loud") { s.loud = std.num.min<u64>(number(n, "loud"), 10) }
+    if n.has("tunes") { s.tunes = std.num.min<u64>(number(n, "tunes"), 10) }
+    if n.has("buzz") { s.buzz = number(n, "buzz") == 1 }
+    s.facts = number(n, "facts") == 1
+    s.bare = number(n, "bare") == 1
+    s.percent = number(n, "percent") == 1
+    s.done = n.names_at("done")
     s.alone = number(n, "alone") == 1
     s.music = number(n, "music") == 1
     for c in n.items_at("stickers") {
@@ -281,6 +365,8 @@ pub fn read(bytes: [u8]) -> Option<Saved> {
     let sort = bloody.catalogue.text(n, "sort")
     if sort == "recent" { s.sort = .Recent }
     if sort == "most" { s.sort = .Most }
+    if sort == "new" { s.sort = .New }
+    if sort == "console" { s.sort = .Console }
     s.favourites = n.names_at("favourites")
     s.hidden = n.names_at("hidden")
     for f in n.items_at("folders") {
@@ -307,11 +393,26 @@ pub fn read(bytes: [u8]) -> Option<Saved> {
     }
     s.seen = n.names_at("seen")
     if n.has("films") { s.films = std.num.min<u64>(number(n, "films"), 2) }
+    s.skipped = n.names_at("skipped")
+    for x in n.items_at("names") { s.call(bloody.catalogue.text(x, "of"), bloody.catalogue.text(x, "name")) }
+    for x in n.items_at("sets") { s.tie(bloody.catalogue.text(x, "of"), bloody.catalogue.text(x, "set")) }
+    for x in n.items_at("medals") { s.win(bloody.catalogue.text(x, "key"), number(x, "got"), number(x, "of")) }
+    s.pinned_apps = n.names_at("pinned_apps")
+    s.hidden_apps = n.names_at("hidden_apps")
     if n.find("running") is .Some(r) {
         s.running = .Some(Running { key: bloody.catalogue.text(r, "key"), since: number(r, "since") })
     }
     .Some(s)
 }
+
+/// How long a game takes, to the half hour: "12 h", "7.5 h" or "40 min".
+pub fn long(secs: u64) -> str {
+    if secs < 3300 { return "${std.num.max<u64>((secs + 150) / 300 * 5, 5)} min" }
+    let halves = (secs + 900) / 1800
+    if halves >= 40 || halves % 2 == 0 { "${(halves + 1) / 2} h" } else { "${halves / 2}.5 h" }
+}
+
+test "says how long a game takes" { assert long(43200) == "12 h" && long(27000) == "7.5 h" && long(2400) == "40 min" && long(3500) == "1 h" && long(60) == "5 min" && long(200000) == "56 h" }
 
 pub fn ago(now: u64, then: u64) -> str {
     if then == 0 { return "Never" }
@@ -371,13 +472,61 @@ test "keeps everything through a write and a read" {
     s.keep(Page { path: "/s/2.png" })
     s.seen = ["gba"]
     s.films = 2
+    s.classic = true
+    s.loud = 3
+    s.tunes = 0
+    s.buzz = false
+    s.facts = true
+    s.bare = true
+    s.percent = true
+    s.done = ["a"]
+    s.skipped = ["logo"]
+    s.call("a", "Alpha")
+    s.tie("a", "77")
+    s.win("a", 3, 9)
+    s.pinned_apps = ["com.a/.Main", "com.b/com.c.Main"]
+    s.hidden_apps = ["com.d/.Main"]
+    s.boards[0].items.push(bloody.board.Item { kind: .Launch("com.a/.Main"), at: bloody.board.Spot { page: 2, x: 0, y: 0, w: 1, h: 1 } })
+    s.win("a", 4, 9)
     s.running = .Some(Running { key: "z", since: 5 })
     let bytes = s.write()
     let .Some(back) = read(bytes) else { assert false; return }
-    assert back.write() == bytes && back.sticker("a") == "rocket" && back.stickers.len() == 1 && back.still && back.flip && !back.mute && back.columns == 7 && back.accent == "Sky" && back.screen("gba") == .Some("small") && back.boards[0].items.len() == 10 && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
+    assert back.write() == bytes && back.sticker("a") == "rocket" && back.stickers.len() == 1 && back.still && back.flip && !back.mute && back.columns == 7 && back.accent == "Sky" && back.screen("gba") == .Some("small") && back.boards[0].items.len() == 11 && back.choice("gba") == .Some("two") && back.week(10, "")[6] == 60 && back.week(12, "a")[4] == 60
     assert back.pages.len() == 1 && back.page("/s/1.png").stuck[0].turn == -15 && back.page("/s/1.png").note == "Us \"two\"" && !back.page("/s/2.png").loved
     assert back.sessions.len() == 1 && back.seen == ["gba"] && back.films == 2
-    assert read(b"nope") is .None && read(b"{}") is .Some(old) && old.films == 1
+    assert back.pinned_apps == ["com.a/.Main", "com.b/com.c.Main"] && back.hidden_apps == ["com.d/.Main"] && back.boards[0].items[10].kind == .Launch("com.a/.Main")
+    assert back.skipped == ["logo"] && back.called("a") == "Alpha" && back.set_of("a") == "77" && back.medal("a") == (4, 9) && back.medal("b") == (0, 0)
+    assert back.classic && !back.flop && back.loud == 3 && back.tunes == 0 && !back.buzz && back.facts && back.bare && back.percent && back.done == ["a"]
+    assert read(b"nope") is .None && read(b"{}") is .Some(old) && old.films == 1 && old.loud == 10 && old.buzz && !old.classic
+    // Written before X and Y had a switch of their own.
+    assert read(b"{\"flip\":1}") is .Some(both) && both.flip && both.flop
+}
+
+test "a game played past midnight counts for both days, and old days are let go" {
+    let s = Saved {}
+    s.running = .Some(Running { key: "a", since: 86400 * 500 - 600 })
+    s.finish(86400 * 500 + 300, 0, 0)
+    assert s.week(500, "a")[5] == 600 && s.week(500, "a")[6] == 300 && s.secs("a") == 900
+    s.running = .Some(Running { key: "a", since: 86400 * 1000 + 50 })
+    s.finish(86400 * 1000 + 100, 0, 0)
+    assert s.days.len() == 1 && s.secs("a") == 950
+}
+
+/// "2026-12-30 14.35", which sorts by age and is a safe file name.
+pub fn stamp(now: u64, tz: i64) -> str {
+    let day = day_of(now, tz)
+    let z = day + 719468
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let (d, mo) = (doy - (153 * mp + 2) / 5 + 1, month_of(day))
+    let year = z / 146097 * 400 + yoe + if mo <= 2 { 1 } else { 0 }
+    "$year-${if mo < 10 { "0" } else { "" }}$mo-${if d < 10 { "0" } else { "" }}$d ${clock(now, tz, false).replace(":", ".")}"
+}
+
+test "stamps a backup with the date and time" {
+    assert stamp(1798659300, -18000) == "2026-12-30 14.35" && stamp(0, 0) == "1970-01-01 00.00" && stamp(951782400, 0) == "2000-02-29 00.00"
 }
 
 test "a picture belongs to the game that was played when it was taken" {

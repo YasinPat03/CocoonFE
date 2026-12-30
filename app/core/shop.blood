@@ -41,6 +41,7 @@ pub const DOWN: u64 = 2
 
 pub fn open(mut m: bloody.model.Model) {
     m.menus.clear()
+    m.info = .None
     m.pod = .Shop
     m.wants.push(.Dress)
     if !(m.shop.state is .Open) { fetch(mut m) } else { arrange(mut m) }
@@ -105,6 +106,7 @@ pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
         .Mark | .Menu => act(mut m, .Options)
         // First out of the search, then out of the shop.
         .Back => if m.shop.find.is_empty() { m.leave() } else { m.shop.find = ""; arrange(mut m) }
+        _ => {}
     }
     settle(mut m)
 }
@@ -142,7 +144,7 @@ pub fn act(mut m: bloody.model.Model, d: Do) {
         .Stop => { m.menus.clear(); m.order("stop", []) }
         .Wear(id) => {
             m.menus.clear()
-            if worn(m, id) { m.toast = "You're wearing it"; return }
+            if if id.is_empty() { m.saved.theme.is_empty() } else { worn(m, id) } { m.toast = "You're wearing it"; return }
             m.saved.theme = id.clone()
             // The theme's own colour, not the one picked for the last one.
             m.saved.accent = ""

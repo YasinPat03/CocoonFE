@@ -247,15 +247,15 @@ final class Press {
         return p;
     }
 
-    /** A repeating square of doodles for the background. */
+    /** A repeating square of doodles for the background, so faint (1.06 to 1) that words on top of them read as on plain colour. */
     private static Bitmap doodles(boolean dark, int size) {
         Bitmap b = paper(size, size);
         Canvas c = new Canvas(b);
         // The font's heart, pad, star, handheld, die, spark and disc.
         String[] some = { "\uE002", "\uE009", "\uE01C", "\uE020", "\uE013", "\uE01B", "\uE023" };
-        float[][] at = { { .14f, .16f, -18 }, { .47f, .09f, 12 }, { .8f, .2f, 20 }, { .29f, .47f, 16 }, { .64f, .5f, -14 }, { .12f, .79f, 10 }, { .48f, .83f, -8 }, { .85f, .8f, 14 } };
+        float[][] at = { { .2f, .2f, -18 }, { .72f, .3f, 14 }, { .3f, .7f, 12 }, { .8f, .8f, -10 } };
         for (int i = 0; i < at.length; i++) {
-            Paint p = ink(dark ? 0x08FFFFFF : 0x8CFFFFFF);
+            Paint p = ink(dark ? 0x05FFFFFF : 0x1CFFFFFF);
             float x = at[i][0] * size, y = at[i][1] * size;
             c.save();
             c.rotate(at[i][2], x, y);

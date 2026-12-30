@@ -63,25 +63,40 @@ BloodyCocoon finds games in one folder per platform and launches them with this 
 - **Game videos,** on a little telly that pops up on the top screen when you stop at a game. They come from your scraper's `videos` folder or `gamelist.xml`, or from a recording in the Scrapbook. Silent by default.
 - **A Theme shop** with the community's themes from [Silk Pod](https://cocoon-shell.com/themes/). Look around, search, try one on and take it off again.
 - **Quick settings:** Wi-Fi, Bluetooth, Do Not Disturb, volume, brightness and a record player for whatever music app is on.
+- **All apps,** in a drawer from the menu. Go through it by letter or page, search it, pin or hide apps, put one on the home screen, or open it on the screen of your choice.
 - **Stickers.** There is a book of 105 to put on games. Favourites wear a heart, your most played game a crown, and anything you've played for ten hours a trophy.
 - **A buddy** that reacts to what you do. It has 20 faces, each moving the way its artist animated it. It hops when you move, nods off at night when nobody plays, takes the theme's colour, and can be sent away.
 - **Light and dark looks** that follow the device, nine accent colours, themes from a file, and the themes Cocoon has installed on the same device, with their wallpapers, icons, frames, sounds and music.
 - **Favourites, folders, multi-select, sorting and hidden games,** and a search that filters as you type, with a keyboard made for the D-pad and thumbs.
-- **Playtime** with a weekly graph, details from `gamelist.xml`, pictures already saved by Cocoon or a scraper such as ES-DE, and cover downloads from libretro.
+- **Marking games as finished,** and sorting by name, last played, most played, newest or console.
+- **Backups** of your home screen, folders, playtime and settings, kept in `BloodyCocoon/backups`. Restoring one backs up how things are first. If the app's own file is ever damaged, it goes back to the last good one by itself. Android widgets only come back while they are still on the home screen.
+- **Playtime** with a weekly graph, details from `gamelist.xml`, pictures already saved by Cocoon or a scraper such as ES-DE, and the times most people need to finish a game.
+- **Looking games up.** It finds covers, backdrops, logos, stories, screenshots and lengths for whatever is missing them, for one game or all of them. Choose another picture from a pinboard while the top screen shows it large, or tell it the right name when it found the wrong game. What a scraper or you put there is never replaced.
+- **Trophies** from RetroAchievements and Steam, in a cabinet with the latest win first. The selected one stands on a pedestal on the top screen, and a finished game wears a gem.
+- **Friends** from RetroAchievements and Steam, as a house whose windows light up when somebody is home. It shows what they are playing, and starts it if you have it too.
 - **Controller and touch input,** with short menu sounds. It can be the home app.
+
+The buttons are laid out the way Cocoon has them:
 
 | Button | Does |
 |---|---|
 | D-pad or stick | Moves. Down from the last row reaches the dock, with its sections, search and menu, and going past the side of a page turns it |
 | A / B | Play or open / back |
-| X | On the home screen, picks up what is selected: move it, X again to resize it, A to put it down. Elsewhere, changes the sorting |
-| Y | Options for what is selected, with the sticker book |
-| L1, R1 / L2, R2 | Changes section, as shown on the dock / turns the page |
-| Start / Select | Menu, with the Scrapbook, Theme shop and Quick settings / facts about the game |
+| A, held | Arranges the home screen: A picks a tile up and puts it down, Y resizes, X takes it off, L1 undoes, Start adds, B is done. In a list of games it marks several |
+| X | Swaps the two screens, or shows a game's facts when there is only one |
+| Y | Options for what is selected. There, R1 makes it a favourite and Y looks it up |
+| L1 / R1 | Friends / Quick settings. R1 closes Quick settings again, and B closes either |
+| L2 / R2 | Turns the page, for as long as it is held. In menus it jumps further |
+| Left stick, pushed in | Changes the size of the tiles |
+| Start / Select | Menu, where Start again opens the settings and Select searches / facts about the game |
 
-Settings can swap A with B and X with Y, and turn the sounds, the music, the buddy, the videos and the moving background off. Everything holds still if Android is set to remove animations.
+Typing has its own: Y is a space, B deletes, L1 gives a capital, L2 the signs, X cancels and Start is done. Capitals, signs and putting the keyboard away have buttons for a finger too. A swipe up or down goes through menus, settings and lists, and one sideways turns the page.
 
-It does **not** have achievements, scraping from other sites or friends lists. It is built for the Retroid Pocket Duo and has been checked there, with 3DS games in Azahar. Other consoles have only been launched in an emulator, with stand-ins for the game players.
+**Classic buttons,** in Settings, Controls, bring back the earlier way: L1 and R1 change section, and X picks a tile up at home and sorts everywhere else.
+
+Settings can swap A with B and X with Y separately, set how loud the sounds and the music are, and turn them, the vibration, the buddy, the videos and the moving background off. Select finds a setting by name. Everything holds still if Android is set to remove animations.
+
+BloodyCocoon is built for the Retroid Pocket Duo and has been checked there, with 3DS games in Azahar. Other consoles have only been launched in an emulator, with stand-ins for the game players.
 
 Some of this needs a permission, and the app asks when you first use it:
 
@@ -96,6 +111,27 @@ To add a theme, put a file like this in `BloodyCocoon/themes` on the device. Eve
 ```json
 { "name": "Sea", "base": "dark", "back": "#0B3A4A", "panel": "#0E4557", "text": "#F7ECEF", "dim": "#9FC0CB", "accent": "#33CCFF", "wallpaper": "sea.png" }
 ```
+
+#### Online
+
+Covers, logos and screenshots from [libretro](https://thumbnails.libretro.com/) and stories from [Wikipedia](https://www.wikipedia.org/) work straight away. The rest needs a free key of your own. Each has a membership card in Settings, Online, which opens the right page and takes the key:
+
+| Card | Gives | Where to get it |
+|---|---|---|
+| RetroAchievements | Trophies, friends, and how long games take | [Settings](https://retroachievements.org/settings), Authentication, web API key |
+| Steam | Trophies and friends | [Web API key](https://steamcommunity.com/dev/apikey). Steam only gives one to accounts that have spent money there, and your profile's friends and game details must be public |
+| SteamGridDB | Many more covers, backdrops and logos | [Preferences, API](https://www.steamgriddb.com/profile/preferences/api) |
+| IGDB | Stories, pictures and how long games take | A [Twitch app](https://dev.twitch.tv/console/apps) of your own: its client ID and a client secret |
+
+Keys are encrypted with one that Android keeps, are left out of backups, and are sent only to the site they belong to. Handing a card back wipes its key. The sites see the name and console of a game that is looked up, and nothing is asked in the background: trophies are fetched when you open them, and friends once a minute while you look at them.
+
+- **HowLongToBeat** doesn't allow apps to read its site, so times come from IGDB and RetroAchievements, and a game's menu can open its page there.
+- **Discord friends** are missing. Discord only lets registered apps read them, through a closed library, and Cocoon has since dropped them too.
+- Trophies show for consoles RetroAchievements covers, and for `.steam` games.
+
+What is found goes in `BloodyCocoon/media`. Stories from Wikipedia are under [CC BY-SA](https://creativecommons.org/licenses/by-sa/4.0/) and say so, and artwork belongs to the people who made it. Looking up with libretro and Wikipedia was checked on the Duo. The four that need a key have only been checked against stand-ins that answer the way their documentation says.
+
+#### Credits
 
 The Android host code in `app/shell/android/host` and `app/shell/java/org/bloodlang` comes from Blood, under its [MIT licence](app/shell/android/LICENSE-blood). The text font is [Nunito](app/shell/assets/Nunito-OFL.txt), under the SIL Open Font License. The stickers come from [Trazo](https://trazo.akoder.xyz/) and the buddy's faces from [Winkfold](https://winkfold.akoder.xyz/), both under the [MIT licence](app/shell/assets/stickers-MIT.txt); [`stickers/make.py`](app/shell/stickers/make.py) cuts them out, and leaves out the ones that show other people's characters. [`stickers/blots.py`](app/shell/stickers/blots.py) turns the faces and their animations into numbers that the app draws from. The icons and sounds were made for this app by [`icons/make.py`](app/shell/icons/make.py) and [`sounds/make.py`](app/shell/sounds/make.py), and [`Press.java`](app/shell/java/dev/bloodycocoon/Press.java) draws the console tiles, lettering, scenes and the buddy itself. The look is inspired by Cocoon and [iiSU](https://github.com/iisu-network/iiSU). BloodyCocoon has no connection to either, and contains none of their artwork or sounds. Themes installed for Cocoon are only read from the device they are on, and shop themes are downloaded only when you pick them.
 

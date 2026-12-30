@@ -1,0 +1,613 @@
+/// Every app on the device that can be opened, in a drawer of its own: what is in it, and what the buttons do there.
+namespace bloody.apps
+
+pub struct Entry {
+    /// Its component, such as "com.example/.Main".
+    pub id: str, pub name: str
+    pub version: str = ""
+    /// When it was put on the device or last updated.
+    pub since: u64 = 0
+    /// Its name as it is sorted and looked for, and the letter that comes under.
+    pub plain: str = "", pub letter: str = "#"
+}
+
+@derive(Copy, Eq) pub enum State { Waiting, Open, Failed }
+
+pub struct Drawer {
+    pub all: Vec<Entry> = []
+    /// Those on show, as positions in `all`.
+    pub list: Vec<u64> = []
+    pub state: State = .Waiting
+    pub sel: u64 = 0
+    /// The first line on show.
+    pub top: u64 = 0
+    pub find: str = ""
+    /// Somebody came to pick one for the home screen.
+    pub picking: bool = false
+}
+
+@derive(Eq) pub enum Do {
+    /// Opens the page to pick an app for the home screen.
+    Pick
+    /// Opens an app on "large", "small", or for "" the usual screen.
+    Open { id: str, screen: str }
+    Home(str), Pin(str), Hide(str), Show(str), About(str)
+    Options, Hidden, Find, Clear, Again
+    /// A tap on an app, and on a letter.
+    Touch(u64), Letter(u64)
+}
+
+pub const ACROSS: u64 = 5
+/// The letter the pinned ones come under.
+pub const PINNED: str = "*"
+
+pub fn letter_of(plain: str) -> str {
+    for c in plain.chars() { return if c >= 97 && c <= 122 { std.text.upper(std.text.show(plain[..1])) } else { "#" } }
+    "#"
+}
+
+pub fn entry(id: str, name: str, version: str, since: u64) -> Entry {
+    let plain = bloody.lookup.unaccented(std.text.show(name.trim()))
+    Entry { id: id.clone(), name: name.clone(), version: version.clone(), since, letter: letter_of(plain), plain }
+}
+
+priv fn package_of(id: str) -> str { std.text.show(id.split("/")[0]) }
+
+/// The app with this component. An update may have given it another one, so any of the same package will do.
+pub fn find(m: bloody.model.Model, id: str) -> Option<Entry> {
+    for a in m.apps.all { if a.id == id { return .Some(a.clone()) } }
+    let of = package_of(id)
+    for a in m.apps.all { if package_of(a.id) == of { return .Some(a.clone()) } }
+    .None
+}
+
+pub fn name_of(m: bloody.model.Model, id: str) -> str { if find(m, id) is .Some(a) { a.name.clone() } else if m.apps.state is .Open { "Missing app" } else { "App" } }
+
+/// The key of its icon. A new version may bring a new one.
+pub fn picture(a: Entry) -> str { "a:${a.since}:${a.id}" }
+
+pub fn pinned(m: bloody.model.Model, id: str) -> bool { m.saved.pinned_apps.contains(id) }
+
+pub fn current(m: bloody.model.Model) -> Option<Entry> { if m.apps.sel < m.apps.list.len() { .Some(m.apps.all[m.apps.list[m.apps.sel]].clone()) } else { .None } }
+
+// Where things are
+
+/// Where the icons go, in dp: the corner of the first place, the size of a place and of its icon, and the lines on screen.
+@derive(Copy) pub struct Room { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub icon: f32, pub rows: u64 }
+
+pub fn room(m: bloody.model.Model) -> Room {
+    let (x, y): (f32, f32) = (10.0, 66.0)
+    let area = std.num.max<f32>(m.height - y - 72.0, 100.0)
+    let rows = std.num.max<u64>((area / 106.0).to_u64(), 1)
+    let (w, h) = (std.num.max<f32>(m.width - x * 2.0, 100.0) / ACROSS.to_f32(), area / rows.to_f32())
+    // A name of two lines fits below.
+    Room { x, y, w, h, icon: std.num.max<f32>(std.num.min<f32>(h - 44.0, w - 20.0), 16.0), rows }
+}
+
+pub fn settle(mut m: bloody.model.Model) {
+    let (n, down) = (m.apps.list.len(), room(m).rows)
+    m.apps.sel = std.num.min<u64>(m.apps.sel, std.num.max<u64>(n, 1) - 1)
+    let line = m.apps.sel / ACROSS
+    if line < m.apps.top { m.apps.top = line } else if line >= m.apps.top + down { m.apps.top = line + 1 - down }
+    let lines = (n + ACROSS - 1) / ACROSS
+    if m.apps.top + down > lines { m.apps.top = if lines > down { lines - down } else { 0 } }
+}
+
+/// Pinned ones first, then by name. Whatever starts with something other than a letter comes before A.
+pub fn arrange(mut m: bloody.model.Model) {
+    let held = if current(m) is .Some(a) { a.id.clone() } else { "" }
+    let want = bloody.lookup.unaccented(std.text.show(m.apps.find.trim()))
+    let all = m.apps.all
+    let list: Vec<u64> = [i for i in 0..all.len() if !m.saved.hidden_apps.contains(all[i].id) && (want.is_empty() || all[i].plain.contains(want))]
+    let rank: Vec<u64> = [if pinned(m, a.id) { 0u64 } else if a.letter == "#" { 1u64 } else { 2u64 } for a in all]
+    list.sort_by { a, b => if rank[a] != rank[b] { rank[a].cmp(rank[b]) } else if all[a].plain != all[b].plain { all[a].plain.cmp(all[b].plain) } else { all[a].id.cmp(all[b].id) } }
+    m.apps.list = move list
+    for i in 0..m.apps.list.len() { if m.apps.all[m.apps.list[i]].id == held { m.apps.sel = i } }
+    settle(mut m)
+}
+
+/// Every letter there are apps under, and the first of those.
+pub fn letters(m: bloody.model.Model) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for i in 0..m.apps.list.len() {
+        let a = m.apps.all[m.apps.list[i]]
+        let under = if pinned(m, a.id) { PINNED.clone() } else { a.letter.clone() }
+        if out.is_empty() || out[out.len() - 1].0 != under { out.push((under, i)) }
+    }
+    out
+}
+
+/// Which of those the selection is under.
+pub fn under(all: Vec<(str, u64)>, sel: u64) -> u64 {
+    let at: u64 = 0
+    for i in 0..all.len() { if all[i].1 <= sel { at = i } }
+    at
+}
+
+priv fn leap(mut m: bloody.model.Model, on: bool) {
+    let all = letters(m)
+    if all.is_empty() { return }
+    let at = under(all, m.apps.sel)
+    // Past the ends there are only the ends themselves.
+    m.apps.sel = if on { if at + 1 < all.len() { all[at + 1].1 } else { m.apps.list.len() - 1 } } else { all[std.num.max<u64>(at, 1) - 1].1 }
+}
+
+pub fn page(mut m: bloody.model.Model, by: i64) {
+    let n = m.apps.list.len().to_i64()
+    if n == 0 { return }
+    let each = (ACROSS * room(m).rows).to_i64()
+    m.apps.sel = std.num.clamp<i64>(m.apps.sel.to_i64() + by * each, 0, n - 1).to_u64()
+    settle(mut m)
+}
+
+// The buttons
+
+/// Opens the drawer at its front.
+pub fn open(mut m: bloody.model.Model) {
+    m.menus.clear()
+    m.info = .None
+    m.pod = .Apps
+    m.apps.picking = false
+    look_for(mut m, "")
+}
+
+/// Shows the apps with this in their names, from the first one on.
+pub fn look_for(mut m: bloody.model.Model, what: str) {
+    m.apps.find = what.clone()
+    m.apps.list = []
+    m.apps.sel = 0
+    m.apps.top = 0
+    arrange(mut m)
+}
+
+pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
+    let n = m.apps.list.len()
+    let at = m.apps.sel
+    match b {
+        .Left => if at > 0 { m.apps.sel = at - 1 }
+        .Right => if at + 1 < n { m.apps.sel = at + 1 }
+        .Up => if at >= ACROSS { m.apps.sel = at - ACROSS }
+        .Down => if at + ACROSS < n { m.apps.sel = at + ACROSS } else if n > 0 && at / ACROSS < (n - 1) / ACROSS { m.apps.sel = n - 1 }
+        .Prev => leap(mut m, false)
+        .Next => leap(mut m, true)
+        .Accept => act(mut m, main(m))
+        .Arrange | .Info => act(mut m, .Find)
+        .Mark | .Menu => act(mut m, .Options)
+        // First out of the search, then out of the drawer.
+        .Back => if m.apps.find.is_empty() { m.leave() } else { act(mut m, .Clear) }
+        _ => {}
+    }
+    settle(mut m)
+}
+
+/// What A does now.
+pub fn main(m: bloody.model.Model) -> Do {
+    if current(m) is .Some(a) { return if m.apps.picking { .Home(a.id.clone()) } else { .Open { id: a.id.clone(), screen: "" } } }
+    if !m.apps.find.is_empty() { .Clear } else if m.apps.state is .Open && hidden(m) > 0 { .Hidden } else { .Again }
+}
+
+/// The word for that.
+pub fn main_word(m: bloody.model.Model) -> str {
+    match main(m) { .Home(_) => "Put it at home", .Open { .. } => "Open", .Clear => "Show all", .Hidden => "Hidden apps", _ => if m.apps.state is .Waiting { "" } else { "Look again" } }
+}
+
+pub fn hints(m: bloody.model.Model) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let word = main_word(m)
+    if !word.is_empty() { out.push((m.letter(.Accept), word)) }
+    if letters(m).len() > 1 { out.push(("L1 R1", "Letter")) }
+    if m.apps.list.len() > ACROSS * room(m).rows { out.push(("L2 R2", "Page")) }
+    out.push((m.letter(.Back), if m.apps.find.is_empty() { "Back" } else { "Clear" }))
+    out
+}
+
+/// A long press, on the app under the finger.
+pub fn hold(mut m: bloody.model.Model, x: f32, y: f32) {
+    if !m.menus.is_empty() || m.keys is .Some(_) { return }
+    let r = room(m)
+    if x < r.x || y < r.y { return }
+    let (col, line) = (((x - r.x) / r.w).to_u64(), ((y - r.y) / r.h).to_u64())
+    let at = (m.apps.top + line) * ACROSS + col
+    if col >= ACROSS || line >= r.rows || at >= m.apps.list.len() { return }
+    m.apps.sel = at
+    act(mut m, .Options)
+}
+
+/// The rows that open an app, the usual screen first.
+priv fn ways(m: bloody.model.Model, id: str) -> Vec<bloody.model.Row> {
+    if m.other.is_empty() { return [bloody.model.row("Open", "", .App(.Open { id: id.clone(), screen: "" }))] }
+    let first = m.saved.screen("") ?? "large"
+    [bloody.model.row("Open on the ${std.text.lower(bloody.model.screen_name(s))}", "", .App(.Open { id: id.clone(), screen: s.clone() })) for s in [first.clone(), if first == "small" { "large" } else { "small" }]]
+}
+
+/// What the menu of an app on the home screen adds to the usual.
+pub fn at_home(m: bloody.model.Model, id: str, mut rows: Vec<bloody.model.Row>) {
+    if m.apps.state is .Open && find(m, id) is .None { return }
+    for r in ways(m, id) { rows.push(r.clone()) }
+    rows.push(bloody.model.row("App info", "Android's page", .App(.About(id.clone()))))
+}
+
+/// How many hidden ones are on the device.
+pub fn hidden(m: bloody.model.Model) -> u64 { let n: u64 = 0; for a in m.apps.all { if m.saved.hidden_apps.contains(a.id) { n += 1 } }; n }
+
+/// For the settings: a row that leads to the hidden ones.
+pub fn hidden_row(m: bloody.model.Model) -> Option<bloody.model.Row> {
+    let n = hidden(m)
+    if n == 0 { .None } else { .Some(bloody.model.Row { label: "Hidden apps", note: "$n", act: .App(.Hidden), about: "Brings them back to All apps, one at a time" }) }
+}
+
+pub fn act(mut m: bloody.model.Model, d: Do) {
+    match d {
+        .Pick => { open(mut m); m.apps.picking = true }
+        .Open { id, screen } => {
+            m.menus.clear()
+            let real = id.clone()
+            if find(m, id) is .Some(a) { real = a.id.clone() } else if m.apps.state is .Open { m.toast = "That app isn't on this device any more"; return }
+            let to = if screen.is_empty() { m.saved.screen("") ?? "large" } else { screen.clone() }
+            m.order("app", [("what", "open"), ("id", real), ("other", if !m.other.is_empty() && to == m.other { "true" } else { "false" })])
+        }
+        .Home(id) => {
+            if m.apps.picking { m.leave(); m.apps.picking = false }
+            m.act(.Add(.Launch(id.clone())))
+        }
+        .Pin(id) => {
+            m.menus.clear()
+            m.toast = if bloody.store.flip(mut m.saved.pinned_apps, id) { "Pinned to the front" } else { "Back among the others" }
+            m.dirty = true
+            arrange(mut m)
+        }
+        .Hide(id) => {
+            m.menus.clear()
+            if !m.saved.hidden_apps.contains(id) { m.saved.hidden_apps.push(id.clone()) }
+            m.toast = "Hidden. Options brings it back"
+            m.dirty = true
+            arrange(mut m)
+        }
+        .Show(id) => {
+            m.saved.hidden_apps.retain { x => x != id }
+            m.dirty = true
+            arrange(mut m)
+            let said = "${name_of(m, id)} is back"
+            // The list stays open while there is more on it.
+            let last = hidden(m) == 0
+            if !last && !m.menus.is_empty() {
+                let top = m.menus.len() - 1
+                m.menus[top].rows.retain { r => if r.act is .App(x) { !(x is .Show(of) && of == id) } else { true } }
+                m.menus[top].at = std.num.min<u64>(m.menus[top].at, std.num.max<u64>(m.menus[top].rows.len(), 1) - 1)
+            } else if m.menus.len() > 1 && m.menus[m.menus.len() - 2].page is .Some(_) { m.press(.Back) } else { m.menus.clear() }
+            m.toast = said
+        }
+        .Hidden => {
+            let rows: Vec<bloody.model.Row> = []
+            for a in m.apps.all { if m.saved.hidden_apps.contains(a.id) { rows.push(bloody.model.row(a.name, "Bring it back", .App(.Show(a.id.clone())))) } }
+            m.show_menu("Hidden apps", move rows)
+        }
+        .About(id) => { m.menus.clear(); m.order("app", [("what", "info"), ("id", id.clone())]) }
+        .Find => m.write("Find an app", "apps", m.apps.find.clone())
+        .Clear => { let was = if current(m) is .Some(a) { a.id.clone() } else { "" }; look_for(mut m, ""); for i in 0..m.apps.list.len() { if m.apps.all[m.apps.list[i]].id == was { m.apps.sel = i } }; settle(mut m) }
+        .Again => { m.menus.clear(); if m.apps.all.is_empty() { m.apps.state = .Waiting }; m.order("app", [("what", "list")]) }
+        .Touch(i) => if i == m.apps.sel { act(mut m, main(m)) } else if i < m.apps.list.len() { m.apps.sel = i; settle(mut m) }
+        .Letter(i) => { let all = letters(m); if i < all.len() { m.apps.sel = all[i].1; settle(mut m) } }
+        .Options => {
+            let rows: Vec<bloody.model.Row> = []
+            let title = "All apps"
+            if current(m) is .Some(a) {
+                title = a.name.clone()
+                for r in ways(m, a.id) { rows.push(r.clone()) }
+                rows.push(bloody.model.row(if pinned(m, a.id) { "Unpin" } else { "Pin to the front" }, "", .App(.Pin(a.id.clone()))))
+                rows.push(bloody.model.row("Put on the home screen", "", .App(.Home(a.id.clone()))))
+                rows.push(bloody.model.row("Hide", "", .App(.Hide(a.id.clone()))))
+                rows.push(bloody.model.row("App info", "Android's page", .App(.About(a.id.clone()))))
+            } else { rows.push(bloody.model.row("Look again", "", .App(.Again))) }
+            let n = hidden(m)
+            if n > 0 { rows.push(bloody.model.row("Hidden apps", "$n", .App(.Hidden))) }
+            m.show_menu(title, move rows)
+        }
+    }
+}
+
+/// What is on the device, or word that Android wouldn't say.
+pub fn news(mut m: bloody.model.Model, n: cocoon.node.Node) {
+    if bloody.catalogue.text(n, "failed") == "True" { if m.apps.all.is_empty() { m.apps.state = .Failed }; return }
+    let all: Vec<Entry> = []
+    for x in n.items_at("apps") {
+        let (id, name) = (bloody.catalogue.text(x, "id"), bloody.catalogue.text(x, "name"))
+        if id.contains("/") { all.push(entry(id, if std.text.show(name.trim()).is_empty() { package_of(id) } else { name }, bloody.catalogue.text(x, "version"), std.num.parse_u64(bloody.catalogue.text(x, "since")) ?? 0)) }
+    }
+    let held = if current(m) is .Some(a) { a.id.clone() } else { "" }
+    // The old places mean nothing in the new list.
+    m.apps.all = move all
+    m.apps.list = []
+    m.apps.state = .Open
+    arrange(mut m)
+    for i in 0..m.apps.list.len() { if m.apps.all[m.apps.list[i]].id == held { m.apps.sel = i } }
+    settle(mut m)
+}
+
+// The other screen
+
+/// An app on the home screen, or the one that is selected in the drawer.
+pub fn show(m: bloody.model.Model, id: str, mut s: bloody.beside.Side) {
+    s.kind = "launch"
+    s.title = name_of(m, id)
+    let .Some(a) = find(m, id) else { if m.apps.state is .Open { s.note = "It isn't on this device any more" }; return }
+    s.photo = picture(a)
+    s.favourite = pinned(m, a.id)
+    s.note = if a.version.is_empty() { "" } else { "Version ${a.version}" }
+    // Several apps may share a name and an icon, such as two builds of an emulator. Then only this tells them apart.
+    if (m.apps.all.any { b => b.name == a.name && b.id != a.id }) { s.note = std.text.show(a.id.split("/")[0]) }
+    // Android's own parts are said to be from 2009.
+    if a.since > 0 && m.now > a.since && m.now - a.since < 86400 * 365 { s.caption = "Updated ${std.text.lower(bloody.store.ago(m.now, a.since))}" }
+}
+
+pub fn side(m: bloody.model.Model, mut s: bloody.beside.Side) {
+    s.kind = "launch"
+    s.title = "All apps"
+    if m.keys is .Some(k) { s.title = if k.text.is_empty() { k.title.clone() } else { k.text.clone() }; s.note = if k.text.is_empty() { "Type any part of its name" } else { count(m) }; return }
+    if current(m) is .Some(a) { show(m, a.id, mut s); return }
+    s.note = why(m).0
+}
+
+pub fn count(m: bloody.model.Model) -> str { let n = m.apps.list.len(); if n == 0 { "Nothing by that name" } else if n == 1 { "1 app" } else { "$n apps" } }
+
+/// Why there is nothing to see, and what to do about it.
+pub fn why(m: bloody.model.Model) -> (str, str) {
+    if m.apps.state is .Waiting { ("Going through your apps", "") }
+        else if m.apps.state is .Failed { ("The drawer is stuck", "Android didn't say which apps there are.") }
+        else if !m.apps.find.is_empty() { ("Nothing by that name", "${m.letter(.Back)} brings the others back.") }
+        else if hidden(m) > 0 { ("Everything is hidden", "They are all still on the device.") }
+        else { ("Nothing to open", "Apps you install move in here by themselves.") }
+}
+
+pub fn mood(m: bloody.model.Model) -> str {
+    if current(m) is .Some(a) { return if pinned(m, a.id) { "swoon" } else { "calm" } }
+    match m.apps.state { .Waiting => "doubt", .Failed => "oops", .Open => "mlem" }
+}
+
+// Tests
+
+priv fn told(names: Vec<str>) -> cocoon.node.Node {
+    .Map([bloody.model.pair("apps", .List([.Map([bloody.model.pair("id", .Text("com.${x.replace(" ", "")}/.Main")), bloody.model.pair("name", .Text(x.clone())), bloody.model.pair("version", .Text("1.2")), bloody.model.pair("since", .Int("5"))]) for x in names]))])
+}
+
+priv fn drawer(names: Vec<str>) -> bloody.model.Model {
+    let m = bloody.model.Model { granted: true, ready: true, scanned: true, now: 1000000, width: 640.0, height: 480.0, other: "large" }
+    m.games.push(bloody.library.Game { key: "gba/a.gba", path: "/r/gba/a.gba", file: "a.gba", title: "A", platform: 0, art: "" })
+    m.platforms = [bloody.catalogue.Platform { id: "gba", name: "Game Boy Advance", color: 0, libretro: [], ignore: [], folders: [], players: [] }]
+    m.refresh()
+    m.act(.Visit(.Apps))
+    news(mut m, told(names))
+    m
+}
+
+priv fn names(m: bloody.model.Model) -> Vec<str> { [m.apps.all[i].name.clone() for i in m.apps.list] }
+priv fn choose(mut m: bloody.model.Model, label: str) {
+    for i in 0..m.menus[m.menus.len() - 1].rows.len() { if m.menus[m.menus.len() - 1].rows[i].label == label { m.on(.Row(i)); return } }
+    assert false
+}
+priv fn sent(m: bloody.model.Model, key: str) -> str { if m.out.is_empty() { "" } else { bloody.catalogue.text(m.out[m.out.len() - 1], key) } }
+
+test "apps are in order, with pinned ones first and accents where they belong" {
+    let m = drawer(["Zoom", "\u{c9}cran", "chrome", "2048", "Files", "\u{96fb}\u{5353}", "Clock"])
+    assert names(m) == ["2048", "\u{96fb}\u{5353}", "chrome", "Clock", "\u{c9}cran", "Files", "Zoom"]
+    assert letters(m) == [("#", 0), ("C", 2), ("E", 4), ("F", 5), ("Z", 6)]
+    act(mut m, .Pin("com.Files/.Main"))
+    assert names(m)[..2] == ["Files", "2048"] && letters(m)[0] == ("*", 0) && m.dirty
+    // The selection stays with its app.
+    assert current(m) is .Some(a) && a.name == "2048"
+    act(mut m, .Pin("com.Files/.Main"))
+    assert names(m)[0] == "2048" && m.saved.pinned_apps.is_empty()
+}
+
+test "the directions stop at the edges, and the shoulders go by letter and by page" {
+    let m = drawer(["${["A", "B", "D", "M"][i / 10]} ${10 + i}" for i in 0..37u64])
+    m.press(.Left)
+    m.press(.Up)
+    assert m.apps.sel == 0
+    m.press(.Next)
+    assert m.apps.sel == 10
+    m.press(.Right)
+    m.press(.Next)
+    m.press(.Next)
+    assert m.apps.sel == 30 && under(letters(m), 30) == 3
+    m.press(.Next)
+    assert m.apps.sel == 36
+    m.press(.Down)
+    m.press(.Right)
+    assert m.apps.sel == 36
+    m.press(.Prev)
+    assert m.apps.sel == 20
+    m.press(.Prev)
+    m.press(.Prev)
+    m.press(.Prev)
+    assert m.apps.sel == 0
+    let each = ACROSS * room(m).rows
+    assert room(m).rows == 3 && room(m).icon > 60.0
+    m.page(1)
+    assert m.apps.sel == each && m.apps.top == 1
+    m.page(1)
+    m.page(1)
+    assert m.apps.sel == 36 && m.apps.top == 5
+    m.page(-1)
+    assert m.apps.sel == 36 - each
+    // From a full line onto the shorter last one.
+    m.apps.sel = 33
+    m.press(.Down)
+    assert m.apps.sel == 36
+}
+
+test "A opens an app on the usual screen, and the options on either" {
+    let m = drawer(["Chrome", "Files"])
+    m.out.clear()
+    m.press(.Accept)
+    assert sent(m, "do") == "app" && sent(m, "what") == "open" && sent(m, "id") == "com.Chrome/.Main" && sent(m, "other") == "true"
+    m.press(.Mark)
+    assert m.menus[0].title == "Chrome" && !(m.menus[0].rows.any { r => r.label.contains("ninstall") })
+    choose(mut m, "Open on the bottom screen")
+    assert sent(m, "other") == "false" && m.menus.is_empty() && m.pod is .Apps
+    m.act(.ShowOn { of: "", screen: "small" })
+    m.press(.Accept)
+    assert sent(m, "other") == "false"
+    m.press(.Mark)
+    choose(mut m, "App info")
+    assert sent(m, "what") == "info"
+    m.other = ""
+    m.press(.Mark)
+    assert m.menus[0].rows[0].label == "Open"
+    // The first tap selects and the second opens.
+    m.press(.Back)
+    m.out.clear()
+    m.on(.App(.Touch(1)))
+    assert m.apps.sel == 1 && m.out.is_empty()
+    m.on(.App(.Touch(1)))
+    assert sent(m, "id") == "com.Files/.Main"
+}
+
+test "apps with the same name say which is which" {
+    let m = drawer(["Azahar", "Chrome"])
+    m.apps.all.push(Entry { id: "com.other/.Main", name: "Azahar", version: "3" })
+    let (s, t) = (m.side(), m.side())
+    show(m, "com.other/.Main", mut s)
+    show(m, "com.Chrome/.Main", mut t)
+    assert s.note == "com.other" && t.note == "Version 1.2"
+}
+
+test "a long press gives the options of what is under the finger" {
+    let m = drawer(["${10 + i}" for i in 0..30u64])
+    let r = room(m)
+    m.hold(r.x + r.w * 2.5, r.y + r.h * 1.5)
+    assert m.apps.sel == 7 && m.menus.len() == 1 && m.menus[0].title == "17"
+    m.press(.Back)
+    m.hold(300.0, 470.0)
+    m.hold(300.0, 10.0)
+    assert m.menus.is_empty()
+}
+
+test "typing narrows the drawer, and B brings the others back before it leaves" {
+    let m = drawer(["Chrome", "Clock", "Files"])
+    m.press(.Arrange)
+    assert m.keys is .Some(k) && k.tag == "apps" && m.key_at(0, 1) == "q"
+    m.on(.Key { x: 8, y: 1 })
+    assert m.apps.find == "o" && names(m) == ["Chrome", "Clock"] && m.side().note == "2 apps"
+    m.press(.Menu)
+    assert m.keys is .None && m.pod is .Apps
+    m.press(.Right)
+    m.press(.Back)
+    assert m.pod is .Apps && names(m).len() == 3 && m.apps.sel == 1
+    m.press(.Arrange)
+    m.typed("apps", " zz ")
+    assert m.apps.list.is_empty() && m.pod_empty() && m.hints()[0].1 == "Show all" && m.hints()[1].1 == "Clear"
+    m.press(.Accept)
+    assert m.apps.list.len() == 3
+    m.press(.Back)
+    assert m.pod is .None
+}
+
+test "hidden apps come back from the options and from the settings" {
+    let m = drawer(["Chrome", "Clock", "Files"])
+    m.press(.Mark)
+    choose(mut m, "Hide")
+    assert names(m) == ["Clock", "Files"] && m.saved.hidden_apps.len() == 1 && m.dirty
+    act(mut m, .Hide("com.Files/.Main"))
+    act(mut m, .Hide("com.Clock/.Main"))
+    assert m.apps.list.is_empty() && m.hints()[0].1 == "Hidden apps"
+    m.press(.Accept)
+    assert m.menus[0].rows.len() == 3
+    m.press(.Accept)
+    assert m.menus[0].rows.len() == 2 && names(m).len() == 1
+    m.menus.clear()
+    m.leave()
+    m.act(.Settings)
+    m.on(.Settings(3))
+    choose(mut m, "Hidden apps")
+    m.press(.Accept)
+    m.press(.Accept)
+    // Back in the settings, where the row is gone now.
+    assert m.menus.len() == 1 && m.menus[0].page == .Some(3) && !(m.menus[0].rows.any { r => r.label == "Hidden apps" }) && m.toast.ends_with("is back")
+    assert m.saved.hidden_apps.is_empty()
+}
+
+test "an app on the home screen opens, and says so when it is gone" {
+    let m = drawer(["Chrome", "Files"])
+    m.leave()
+    m.act(.AddMenu)
+    choose(mut m, "App")
+    assert m.pod is .Apps && m.hints()[0].1 == "Put it at home"
+    m.press(.Right)
+    m.press(.Accept)
+    let kind: bloody.board.Kind = .Launch("com.Files/.Main")
+    assert m.pod is .None && m.focused() == .Some(kind.clone()) && m.label(kind) == "Files" && bloody.board.kind_of(kind.word()) == .Some(kind.clone())
+    let s = m.side()
+    assert s.kind == "launch" && s.photo == "a:5:com.Files/.Main" && s.note == "Version 1.2"
+    m.out.clear()
+    m.press(.Accept)
+    assert sent(m, "id") == "com.Files/.Main"
+    // An update may call its first screen something else.
+    news(mut m, .Map([bloody.model.pair("apps", .List([.Map([bloody.model.pair("id", .Text("com.Files/.New")), bloody.model.pair("name", .Text("Files"))])]))]))
+    m.press(.Accept)
+    assert sent(m, "id") == "com.Files/.New"
+    news(mut m, told(["Chrome"]))
+    m.out.clear()
+    m.press(.Accept)
+    assert m.toast == "That app isn't on this device any more" && m.out.is_empty() && m.label(kind) == "Missing app" && m.side().photo.is_empty() && m.mood() == "oops"
+    m.press(.Mark)
+    assert !(m.menus[0].rows.any { r => r.label.starts_with("Open") }) && m.menus[0].rows.any { r => r.label == "Take off the home screen" }
+    choose(mut m, "Take off the home screen")
+    assert m.focused() != .Some(kind)
+}
+
+test "the selection follows its app when others come and go" {
+    let m = drawer(["Chrome", "Files", "Maps"])
+    m.press(.Right)
+    news(mut m, told(["Amber", "Chrome", "Files", "Maps"]))
+    assert current(m) is .Some(a) && a.name == "Files"
+    news(mut m, told(["Chrome"]))
+    assert current(m) is .Some(b) && b.name == "Chrome"
+    news(mut m, cocoon.node.from_json(b"{\"failed\":true}") catch { _ => .Null })
+    assert m.apps.state is .Open && m.apps.list.len() == 1
+    let n = drawer([])
+    assert why(n).0 == "Nothing to open"
+    n.apps.state = .Waiting
+    news(mut n, cocoon.node.from_json(b"{\"failed\":true}") catch { _ => .Null })
+    assert n.apps.state is .Failed && n.hints()[0].1 == "Look again"
+    n.press(.Accept)
+    assert n.apps.state is .Waiting && sent(n, "what") == "list"
+}
+
+priv fn mash(n: u64, start: u64) {
+    let all: [bloody.model.Button; 12] = [.Up, .Down, .Left, .Right, .Accept, .Back, .Menu, .Mark, .Arrange, .Prev, .Next, .Info]
+    let letter = ["A", "c", "\u{c9}", "7", "m", "Z", "\u{96fb}"]
+    let m = drawer(["${letter[i * 5 / 7 % 7]} app $i" for i in 0..n])
+    let seed: u64 = start
+    let opened: u64 = 0
+    for _ in 0..6000 {
+        seed = seed * 48271 % 2147483647
+        m.press(all[seed / 5 % 12])
+        if m.pod is .None { if seed % 3 == 0 { m.keys = .None; m.menus.clear(); m.act(if seed % 2 == 0 { .Visit(.Apps) } else { .App(.Pick) }) } } else { opened += 1 }
+        if seed % 11 == 0 { m.page(if seed % 2 == 0 { 1 } else { -1 }) }
+        if seed % 17 == 0 { m.hold((seed % 640).to_f32(), (seed / 640 % 480).to_f32()) }
+        if seed % 19 == 0 { m.on(.App(.Touch(seed / 19 % (n + 2)))) }
+        if seed % 23 == 0 { m.on(.App(.Letter(seed / 23 % 9))) }
+        if seed % 29 == 0 { m.other = ["", "small", "large"][seed / 29 % 3].clone() }
+        if seed % 31 == 0 { m.width = [320.0f32, 640.0, 960.0][seed / 31 % 3]; m.height = [240.0f32, 480.0, 1100.0][seed / 93 % 3] }
+        if seed % 101 == 0 { let some = seed / 101 % (n + 1); news(mut m, told(["${letter[i * 3 % 7]} app $i" for i in 0..some])) }
+        if seed % 211 == 0 { m.saved.hidden_apps.clear() }
+        settle(mut m)
+        let list = m.apps.list.len()
+        assert list == 0 && m.apps.sel == 0 || m.apps.sel < list
+        assert m.apps.sel / ACROSS >= m.apps.top && m.apps.sel / ACROSS < m.apps.top + room(m).rows
+        for i in m.apps.list { assert i < m.apps.all.len() }
+        let s = m.side()
+        assert !m.mood().is_empty() && !(m.pod is .Apps && s.title.is_empty())
+        let _ = m.hints()
+        let _ = m.home_pictures()
+        m.out.clear()
+        m.wants.clear()
+        m.cue = ""
+    }
+    assert opened > 500
+}
+
+test "every button is safe in an empty drawer" { mash(0, 7) }
+test "every button is safe in a drawer with one app" { mash(1, 11) }
+test "every button is safe in a full drawer" { mash(64, 13) }

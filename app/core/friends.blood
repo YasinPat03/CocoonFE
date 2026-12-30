@@ -1,0 +1,209 @@
+/// Friends from the clubs a person belongs to, in a house where a lit window means somebody is home.
+namespace bloody.friends
+
+@derive(Copy, Eq) pub enum State { Playing, Here, Away, Gone }
+
+pub struct Friend {
+    pub id: str, pub name: str, pub club: bloody.clubs.Club
+    /// Where their picture is, or empty.
+    pub face: str = ""
+    pub state: State = .Gone
+    pub game: str = ""
+    /// What they are up to in it.
+    pub doing: str = ""
+    /// When they were last seen, or 0.
+    pub seen: u64 = 0
+    pub points: u64 = 0
+}
+
+@derive(Copy, Eq) pub enum Mood { Closed, Knocking, Open, Failed }
+@derive(Copy, Eq) pub enum Floor { All, Cheevos, Steam }
+
+pub struct House {
+    pub all: Vec<Friend> = []
+    pub list: Vec<u64> = []
+    pub floor: Floor = .All
+    pub state: Mood = .Closed
+    pub sel: u64 = 0
+    pub top: u64 = 0
+    /// Somebody was picked, so the selection stays with them while others come and go.
+    pub picked: bool = false
+}
+
+@derive(Eq) pub enum Do { Play(u64), Page, Again, Options, Clubs, Home }
+
+pub const ACROSS: u64 = 4
+pub const DOWN: u64 = 2
+
+pub fn Floor.place(f: Floor) -> u64 { match f { .All => 0, .Cheevos => 1, .Steam => 2 } }
+
+/// Whether there is a club whose friends can visit.
+pub fn invited(m: bloody.model.Model) -> bool { m.wallet.member(.Cheevos) || m.wallet.member(.Steam) }
+
+/// The club that stopped accepting the card, when that is why there is nobody to see.
+pub fn turned_away(m: bloody.model.Model) -> Option<bloody.clubs.Club> {
+    if invited(m) { return .None }
+    if m.wallet.lost(.Cheevos) { .Some(.Cheevos) } else if m.wallet.lost(.Steam) { .Some(.Steam) } else { .None }
+}
+
+pub fn open(mut m: bloody.model.Model) {
+    m.menus.clear()
+    m.info = .None
+    m.pod = .Friends
+    m.house.picked = false
+    if !invited(m) { return }
+    if !(m.house.state is .Open) { m.house.state = .Knocking }
+    m.order("friends", [("on", "true")])
+}
+
+pub fn current(m: bloody.model.Model) -> Option<Friend> { if m.house.sel < m.house.list.len() { .Some(m.house.all[m.house.list[m.house.sel]].clone()) } else { .None } }
+
+pub fn settle(mut m: bloody.model.Model) {
+    let line = m.house.sel / ACROSS
+    if line < m.house.top { m.house.top = line } else if line >= m.house.top + DOWN { m.house.top = line + 1 - DOWN }
+}
+
+priv fn rank(s: State) -> u64 { match s { .Playing => 0, .Here => 1, .Away => 2, .Gone => 3 } }
+
+/// Those at home first, then whoever was here last.
+pub fn arrange(mut m: bloody.model.Model) {
+    let held = if m.house.picked && current(m) is .Some(f) { f.id.clone() } else { "" }
+    let all = m.house.all
+    let list: Vec<u64> = [i for i in 0..all.len() if match m.house.floor { .All => true, .Cheevos => all[i].club is .Cheevos, .Steam => all[i].club is .Steam }]
+    list.sort_by { a, b =>
+        let (x, y) = (rank(all[a].state), rank(all[b].state))
+        if x != y { x.cmp(y) } else if x == 3 && all[a].seen != all[b].seen { all[b].seen.cmp(all[a].seen) } else { std.text.lower(all[a].name).cmp(std.text.lower(all[b].name)) }
+    }
+    m.house.list = move list
+    m.house.sel = 0
+    for i in 0..m.house.list.len() { if m.house.all[m.house.list[i]].id == held { m.house.sel = i } }
+    settle(mut m)
+}
+
+pub fn home(m: bloody.model.Model) -> u64 {
+    let n: u64 = 0
+    for f in m.house.all { if !(f.state is .Gone) { n += 1 } }
+    n
+}
+
+/// The game of theirs that is in this library too.
+pub fn shared(m: bloody.model.Model, f: Friend) -> Option<u64> {
+    if f.game.is_empty() { return .None }
+    let want = bloody.lookup.plain(f.game)
+    for i in 0..m.games.len() { if bloody.lookup.plain(m.games[i].title) == want { return .Some(i) } }
+    .None
+}
+
+pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
+    let n = m.house.list.len()
+    let at = m.house.sel
+    // Knocking and changing floors pick nobody.
+    if n > 0 && !(b is .Arrange) && !(b is .Prev) && !(b is .Next) { m.house.picked = true }
+    match b {
+        .Left => if at > 0 { m.house.sel = at - 1 }
+        .Right => if at + 1 < n { m.house.sel = at + 1 }
+        .Up => if at >= ACROSS { m.house.sel = at - ACROSS }
+        .Down => if at + ACROSS < n { m.house.sel = at + ACROSS } else if n > 0 && at / ACROSS < (n - 1) / ACROSS { m.house.sel = n - 1 }
+        .Prev => climb(mut m, 2), .Next => climb(mut m, 1)
+        .Accept => if !invited(m) { act(mut m, .Clubs) } else if m.house.state is .Failed && n == 0 { act(mut m, .Again) }
+            else if current(m) is .Some(f) { if shared(m, f) is .Some(g) { act(mut m, .Play(g)) } else { act(mut m, .Options) } }
+        .Arrange => if invited(m) { act(mut m, .Again) }
+        .Mark | .Menu => act(mut m, .Options)
+        .Back => m.leave()
+        _ => {}
+    }
+    settle(mut m)
+}
+
+/// Another floor, when there are friends from more than one club.
+priv fn climb(mut m: bloody.model.Model, by: u64) {
+    if !(m.wallet.member(.Cheevos) && m.wallet.member(.Steam)) { return }
+    stand(mut m, [Floor.All, .Cheevos, .Steam][(m.house.floor.place() + by) % 3])
+}
+
+pub fn stand(mut m: bloody.model.Model, to: Floor) {
+    m.house.floor = to
+    m.house.list = []
+    m.house.top = 0
+    arrange(mut m)
+}
+
+pub fn touch(mut m: bloody.model.Model, at: u64) { if at == m.house.sel { press(mut m, .Accept) } else if at < m.house.list.len() { m.house.sel = at; m.house.picked = true } }
+
+pub fn act(mut m: bloody.model.Model, d: Do) {
+    match d {
+        .Play(g) => { m.leave(); m.act(.Play(g)) }
+        .Home => { m.menus.clear(); m.leave() }
+        .Page => { m.menus.clear(); if current(m) is .Some(f) { m.order("club", [("what", "visit"), ("of", f.club.word()), ("who", f.id.clone())]) } }
+        .Again => { m.menus.clear(); if !(m.house.state is .Open) { m.house.state = .Knocking }; m.order("friends", [("on", "true")]); if m.house.state is .Open { m.toast = "Knocking on every door" } }
+        .Clubs => { let which = turned_away(m); m.leave(); bloody.clubs.open(mut m, which) }
+        .Options => {
+            let rows: Vec<bloody.model.Row> = []
+            let title = "Friends"
+            if current(m) is .Some(f) {
+                title = f.name.clone()
+                if shared(m, f) is .Some(g) { rows.push(bloody.model.row("Play it too", m.games[g].title, .Friend(.Play(g)))) }
+                rows.push(bloody.model.row("See their page", "On ${f.club.name()}", .Friend(.Page)))
+            }
+            if invited(m) { rows.push(bloody.model.row("Knock again", "", .Friend(.Again))) }
+            rows.push(bloody.model.row("Membership cards", "", .Friend(.Clubs)))
+            m.show_menu(title, move rows)
+        }
+    }
+}
+
+priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
+
+/// Everybody, or word that nobody could be asked.
+pub fn news(mut m: bloody.model.Model, n: cocoon.node.Node) {
+    if !invited(m) { return }
+    if bloody.catalogue.text(n, "failed") == "True" { if m.house.all.is_empty() { m.house.state = .Failed } else if m.pod is .Friends { m.toast = "Couldn't ask just now. This is from before" }; return }
+    m.house.all = []
+    for x in n.items_at("friends") {
+        let name = bloody.catalogue.text(x, "name")
+        if name.is_empty() { continue }
+        m.house.all.push(Friend { id: bloody.catalogue.text(x, "id"), name, club: if bloody.catalogue.text(x, "of") == "steam" { .Steam } else { .Cheevos }, face: bloody.catalogue.text(x, "face")
+            state: match bloody.catalogue.text(x, "state") { "playing" => .Playing, "here" => .Here, "away" => .Away, _ => .Gone }, game: bloody.catalogue.text(x, "game"), doing: bloody.catalogue.text(x, "doing")
+            seen: number(x, "seen"), points: number(x, "points") })
+    }
+    m.house.state = .Open
+    arrange(mut m)
+}
+
+/// What a friend is up to, in a line.
+pub fn line(m: bloody.model.Model, f: Friend) -> str {
+    match f.state {
+        .Playing => if f.game.is_empty() { "Playing something" } else { "Playing ${f.game}" }
+        .Here => "At home", .Away => "Dozing on the sofa"
+        .Gone => if f.seen == 0 { "Out" } else { let was = bloody.store.ago(m.now, f.seen); if was == "Just now" { "Just went out" } else { "Last seen ${std.text.lower(was)}" } }
+    }
+}
+
+test "whoever is home comes first, and their game can be joined" {
+    let m = bloody.model.Model { granted: true, ready: true, scanned: true, now: 1000000 }
+    open(mut m)
+    // Without a card the only way on is to get one.
+    assert m.out.is_empty()
+    m.press(.Accept)
+    assert m.pod is .Clubs
+    m.wallet.cards[0].state = .In
+    m.games.push(bloody.library.Game { key: "gba/a.gba", path: "/r/gba/a.gba", file: "a.gba", title: "Pokemon - Emerald Version", platform: 0, art: "" })
+    m.out.clear()
+    open(mut m)
+    assert m.house.state is .Knocking && m.out.len() == 1
+    let src = "{\"friends\":[{\"id\":\"1\",\"of\":\"cheevos\",\"name\":\"Zed\",\"state\":\"gone\",\"seen\":900000},{\"id\":\"2\",\"of\":\"cheevos\",\"name\":\"Amy\",\"state\":\"gone\",\"seen\":5},{\"id\":\"3\",\"of\":\"cheevos\",\"name\":\"Bea\",\"state\":\"playing\",\"game\":\"Pok\u{e9}mon Emerald Version\"}]}"
+    news(mut m, cocoon.node.from_json(std.bytes.of_str(src)) catch { _ => .Null })
+    assert [m.house.all[i].name.clone() for i in m.house.list] == ["Bea", "Zed", "Amy"] && home(m) == 1
+    let .Some(f) = current(m) else { assert false; return }
+    assert shared(m, f) == .Some(0) && line(m, f) == "Playing Pok\u{e9}mon Emerald Version"
+    // Until somebody is picked, the selection goes to whoever is home.
+    news(mut m, cocoon.node.from_json(b"{\"friends\":[{\"id\":\"3\",\"of\":\"cheevos\",\"name\":\"Bea\",\"state\":\"gone\"},{\"id\":\"2\",\"of\":\"cheevos\",\"name\":\"Amy\",\"state\":\"playing\"}]}") catch { _ => .Null })
+    assert current(m) is .Some(a) && a.name == "Amy"
+    news(mut m, cocoon.node.from_json(std.bytes.of_str(src)) catch { _ => .Null })
+    m.press(.Next)
+    assert m.house.floor is .All
+    m.press(.Right)
+    assert current(m) is .Some(g) && line(m, g) == "Last seen yesterday"
+    news(mut m, cocoon.node.from_json(b"{\"failed\":true}") catch { _ => .Null })
+    assert m.house.state is .Open && m.house.all.len() == 3
+}

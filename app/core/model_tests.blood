@@ -6,7 +6,7 @@ priv fn one(id: str) -> bloody.catalogue.Player {
 
 priv fn library(n: u64) -> bloody.model.Model {
     let m = bloody.model.Model { granted: true, ready: true, scanned: true, now: 1000000 }
-    m.platforms = [bloody.catalogue.Platform { id: "gba", name: "Game Boy Advance", color: 0, libretro: "Nintendo - GBA", ignore: [], folders: [],
+    m.platforms = [bloody.catalogue.Platform { id: "gba", name: "Game Boy Advance", color: 0, libretro: ["Nintendo - GBA"], ignore: [], folders: [],
         players: [one("one"), one("two")] }]
     for i in 0..n {
         let c = std.text.show(i)
@@ -72,6 +72,7 @@ test "Down from the last row reaches the bar, and Up comes back" {
     m.press(.Accept)
     assert m.bar is .None && m.menus.len() == 1
     m.press(.Back)
+    m.saved.classic = true
     m.go(0)
     m.press(.Next)
     assert m.section == 1
@@ -101,7 +102,7 @@ test "says what the buttons do, with the letters on them" {
     let m = below(3)
     assert m.hints() == [("Select", "Info")]
     m.press(.Mark)
-    assert m.menus.len() == 1 && m.hints() == [("A", "Choose"), ("B", "Back")]
+    assert m.menus.len() == 1 && m.hints() == [("A", "Choose"), ("B", "Back"), ("R1", "Favourite"), ("Y", "Look it up")]
     m.press(.Back)
     m.act(.Flip)
     m.press(.Mark)
@@ -117,7 +118,9 @@ test "Select goes through the facts while the games stay" {
     assert m.sel == 1 && m.side().peek == 1 && m.side().key == "gba/1.gba"
     m.press(.Info)
     m.press(.Info)
-    assert m.peek == .Some(2) && m.side().week.len() == 7
+    assert m.peek == .Some(2)
+    m.press(.Info)
+    assert m.peek == .Some(3) && m.side().week.len() == 7
     m.press(.Info)
     assert m.peek is .None
     m.said("peek1", "gba/1.gba")
@@ -131,8 +134,9 @@ test "Select goes through the facts while the games stay" {
     assert m.current() == .Some(17) && m.peek == .Some(0) && m.section == 1
 }
 
-test "X picks up at home and sorts elsewhere" {
+test "X picks up at home and sorts elsewhere with the classic buttons" {
     let m = below(9)
+    m.saved.classic = true
     m.press(.Arrange)
     assert m.saved.sort is .Recent && m.toast == "Sorted by last played"
     m.go(0)
@@ -208,11 +212,18 @@ test "each kind of move has its own sound" {
     assert cue(mut m, .Menu) == "open"
     assert cue(mut m, .Down) == "move"
     assert cue(mut m, .Back) == "back"
+    assert cue(mut m, .Next) == "open"
+    assert cue(mut m, .Next) == "back"
+    m.saved.classic = true
     assert cue(mut m, .Next) == "tab"
     m.go(1)
     assert cue(mut m, .Accept) == "start"
     let q = library(3)
     q.act(.Mute)
+    // Still told for the vibration, until that is off as well.
+    assert cue(mut q, .Right) == "move"
+    q.act(.Buzz)
+    q.sel = 0
     q.cue = ""
     q.on(.Press(.Right))
     assert q.cue.is_empty() && q.sel == 1
@@ -227,7 +238,7 @@ test "a view that starts over goes back to its place" {
     n.resume = place
     n.resumed()
     assert n.section == 1 && n.sel == 17 && n.resume.is_empty()
-    n.resume = "Gone\n99\nnowhere"
+    n.resume = "Gone\n99\nnowhere\n\n"
     n.resumed()
     assert n.section == 1 && n.sel == 17
 }
@@ -414,13 +425,14 @@ test "a long press finds the tile under the finger" {
 }
 
 test "every button is safe on an empty library and in every menu" {
-    let all: [bloody.model.Button; 12] = [.Up, .Down, .Left, .Right, .Accept, .Back, .Menu, .Mark, .Arrange, .Prev, .Next, .Info]
+    let all: [bloody.model.Button; 16] = [.Up, .Down, .Left, .Right, .Accept, .Back, .Menu, .Mark, .Arrange, .Prev, .Next, .Info, .PageBack, .PageOn, .Zoom, .Grab]
     for n in [0u64, 1u64, 23u64] {
         let m = library(n)
         let seed: u64 = 7
         for _ in 0..20000 {
             seed = seed * 48271 % 2147483647
-            m.press(all[seed % 12])
+            m.press(all[seed % 16])
+            m.saved.classic = seed / 16 % 5 == 0
             if seed % 41 == 0 { m.saved.layout = [bloody.store.Layout.Pages, .Scroll, .Row, .Flow][seed / 41 % 4] }
             m.other = ["", "small", "large"][seed / 41 % 3].clone()
             let beside = m.side()
@@ -434,6 +446,7 @@ test "every button is safe on an empty library and in every menu" {
             if m.saved.boards.len() > 9 { assert false }
             let (a, b) = m.shown()
             assert a <= b && b <= m.items.len() && m.section < m.sections.len()
+            assert !m.arranging || m.on_home() && m.undo.len() <= 20
             if m.bar is .Some(at) { assert at < m.tabs().len() + 2 && m.menus.is_empty() }
             m.cue = ""
             if n > 0 && m.saved.hidden.len() == n { m.act(.Unhide) }
@@ -462,7 +475,7 @@ test "a game opens on the screen picked for it, its console, or everything" {
 
 test "consoles with two screens start on the large one unless told otherwise" {
     let m = library(1)
-    m.platforms[0] = bloody.catalogue.Platform { id: "nds", name: "DS", color: 0, libretro: "", ignore: [], folders: [], players: [one("one")] }
+    m.platforms[0] = bloody.catalogue.Platform { id: "nds", name: "DS", color: 0, libretro: [], ignore: [], folders: [], players: [one("one")] }
     m.other = "small"
     m.act(.ShowOn { of: "", screen: "small" })
     assert m.screen_for(0) == "large"
@@ -609,13 +622,13 @@ test "asks once which of two apps opens a console's games, and offers the other 
     assert n.saved.running is .Some(_) && n.menus.is_empty() && n.player_for(0) == .Some(1)
 }
 
-test "the menu opens the scrapbook, the shop and the switches, and B comes back" {
+test "the menu opens each of the pods, and B comes back" {
     let m = library(3)
     m.go(0)
-    for (label, kind) in [("Scrapbook", "snaps"), ("Theme shop", "shop"), ("Quick settings", "quick:0")] {
+    for (label, kind) in [("All apps", "launch"), ("Scrapbook", "snaps"), ("Friends", "friends"), ("Quick settings", "quick:0"), ("Look games up", "lookup"), ("Theme shop", "shop")] {
         m.press(.Menu)
         let rows = [r.label.clone() for r in m.menus[0].rows]
-        assert rows[..4] == ["Search", "Scrapbook", "Theme shop", "Quick settings"]
+        assert rows[..7] == ["Search", "All apps", "Scrapbook", "Friends", "Quick settings", "Look games up", "Theme shop"]
         while m.menus[0].rows[m.menus[0].at].label != label { m.press(.Down) }
         m.press(.Accept)
         assert !(m.pod is .None) && m.menus.is_empty() && m.side().kind.starts_with(kind[..4])
@@ -659,7 +672,7 @@ test "a console that is new moves in at home once, and not after it was taken of
     assert m.saved.seen == ["gba"] && m.toast.is_empty()
     // Somebody arranged the home screen, and then the first 3DS game came along.
     m.act(.Add(.Clock))
-    m.platforms.push(bloody.catalogue.Platform { id: "n3ds", name: "Nintendo 3DS", color: 0, libretro: "", ignore: [], folders: [], players: [] })
+    m.platforms.push(bloody.catalogue.Platform { id: "n3ds", name: "Nintendo 3DS", color: 0, libretro: [], ignore: [], folders: [], players: [] })
     m.games.push(bloody.library.Game { key: "n3ds/Sun.cci", path: "/r/n3ds/Sun.cci", file: "Sun.cci", title: "Sun", platform: 1, art: "" })
     m.refresh()
     m.newcomers()
@@ -668,4 +681,311 @@ test "a console that is new moves in at home once, and not after it was taken of
     m.toast = ""
     m.newcomers()
     assert m.toast.is_empty() && !(m.board().0.any { i => i.kind == .Console("n3ds") })
+}
+
+test "X swaps the screens, L1 opens Friends and R1 opens and closes Quick settings" {
+    let m = below(9)
+    assert m.corner_x() == "Swap"
+    m.press(.Arrange)
+    assert m.out.len() == 1 && m.menus.is_empty() && m.edit is .None
+    m.press(.Prev)
+    assert m.pod is .Friends
+    m.press(.Back)
+    m.press(.Next)
+    assert m.pod is .Quick
+    m.press(.Next)
+    assert m.pod is .None && m.section == 1
+    // With one screen there is nothing to swap, so it shows the facts.
+    m.other = ""
+    assert m.corner_x() == "Info"
+    m.press(.Arrange)
+    assert m.info is .Some(_)
+}
+
+test "L2 and R2 turn pages, and leap through menus without going round" {
+    let m = library(23)
+    m.press(.PageOn)
+    assert m.sel == 10
+    m.press(.PageBack)
+    assert m.sel == 0
+    m.press(.Mark)
+    let n = m.menus[0].rows.len()
+    m.press(.PageOn)
+    assert m.menus[0].at == 6
+    for _ in 0..5 { m.press(.PageOn) }
+    assert m.menus[0].at == n - 1
+    for _ in 0..5 { m.press(.PageBack) }
+    assert m.menus[0].at == 0
+}
+
+test "the left stick goes through the sizes and back to automatic" {
+    let m = library(23)
+    let seen: Vec<u64> = [m.saved.columns]
+    for _ in 0..12 { m.press(.Zoom); if !seen.contains(m.saved.columns) { seen.push(m.saved.columns) } }
+    assert seen.contains(0) && seen.contains(3) && seen.len() > 3
+}
+
+test "holding A arranges the home screen, and L1 undoes" {
+    let m = below(9)
+    m.go(0)
+    let n = m.board().0.len()
+    assert m.grips()
+    m.press(.Grab)
+    assert m.arranging && m.busy() && !m.grips()
+    m.press(.Arrange)
+    assert m.board().0.len() == n - 1
+    m.press(.Prev)
+    assert m.board().0.len() == n && m.arranging
+    m.press(.Prev)
+    assert m.toast == "Nothing to undo"
+    m.press(.Mark)
+    assert m.edit is .Some(e) && e.size
+    m.press(.Back)
+    assert m.edit is .None && m.arranging
+    m.press(.Accept)
+    m.press(.Right)
+    m.press(.Accept)
+    assert m.edit is .None && m.arranging && m.undo.len() == 1
+    m.press(.Back)
+    assert !m.arranging && m.undo.is_empty() && m.section == 0
+}
+
+test "a widget taken off while arranging is only given up when that is over" {
+    let m = below(9)
+    m.go(0)
+    m.place(.App(7))
+    m.out.clear()
+    m.act(.Rearrange)
+    let at: u64 = 0
+    let items = m.board().0
+    for i in 0..items.len() { if items[i].kind == .App(7) { at = i } }
+    m.focus = at
+    m.press(.Arrange)
+    assert m.out.is_empty() && m.gone.len() == 1
+    m.press(.Prev)
+    m.press(.Back)
+    assert m.out.is_empty() && count(m, .App(7)) == 1
+    m.act(.Rearrange)
+    m.focus = at
+    m.press(.Arrange)
+    m.press(.Back)
+    assert m.out.len() == 1 && count(m, .App(7)) == 0
+}
+
+test "holding A in the library marks games, and going home lets go of them" {
+    let m = library(9)
+    m.press(.Grab)
+    assert m.marked.len() == 1 && !m.grips()
+    m.press(.Right)
+    m.press(.Accept)
+    assert m.marked.len() == 2
+    m.go(0)
+    assert m.marked.is_empty()
+}
+
+test "Start twice opens the settings, and Select finds one" {
+    let m = library(9)
+    m.press(.Menu)
+    m.press(.Menu)
+    assert m.menus.len() == 1 && m.menus[0].page is .Some(_)
+    m.press(.Info)
+    assert m.keys is .Some(k) && k.tag == "setting"
+    m.typed("setting", "vibr")
+    m.keys = .None
+    let top = m.menus.len() - 1
+    assert m.menus[top].rows.len() == 1 && m.menus[top].rows[0].label == "Vibration"
+    let was = m.saved.buzz
+    m.press(.Accept)
+    assert m.saved.buzz != was && m.menus[m.menus.len() - 1].rows.len() == 1
+    m.press(.Next)
+    assert m.menus[m.menus.len() - 1].page == .Some(0)
+    // A word that finds nothing says so.
+    m.typed("setting", "zzz")
+    assert m.menus[m.menus.len() - 1].rows.len() == 1
+}
+
+test "the keyboard has capitals and signs, and takes back a whole letter" {
+    let m = library(3)
+    m.write("Name", "folder", "x")
+    m.press(.Prev)
+    m.press(.Accept)
+    assert m.keys is .Some(k) && k.text == "xG" && !k.caps
+    m.press(.PageBack)
+    m.press(.Accept)
+    assert m.keys is .Some(k) && k.text == "xG/"
+    m.write("Name", "folder", "Poké")
+    m.press(.Back)
+    assert m.keys is .Some(k) && k.text == "Pok"
+    m.press(.Arrange)
+    assert m.keys is .None
+}
+
+test "R1 on a game's menu makes it a favourite, and one can be finished" {
+    let m = library(3)
+    m.press(.Mark)
+    m.press(.Next)
+    assert m.saved.favourites == ["gba/0.gba"]
+    m.act(.Complete(1))
+    assert m.saved.done == ["gba/1.gba"] && !m.badge(1).is_empty()
+    m.act(.Complete(1))
+    assert m.saved.done.is_empty() && m.badge(1).is_empty()
+}
+
+test "one hidden game comes back alone" {
+    let m = library(4)
+    m.saved.hidden = ["gba/1.gba", "gba/2.gba"]
+    m.refresh()
+    m.act(.HiddenGames)
+    assert m.menus[0].rows.len() == 3
+    m.press(.Accept)
+    assert m.saved.hidden == ["gba/2.gba"] && m.menus.len() == 1 && m.menus[0].rows.len() == 2
+}
+
+test "sorts by when a game was added and by console" {
+    let m = library(3)
+    m.games[2].added = 50
+    m.games[1].added = 20
+    m.saved.sort = .New
+    m.refresh()
+    assert m.items == [2, 1, 0]
+    m.platforms.push(bloody.catalogue.Platform { id: "a", name: "Atari", color: 0, libretro: [], ignore: [], folders: [], players: [] })
+    m.games[2].platform = 1
+    m.saved.sort = .Console
+    m.refresh()
+    assert m.items[0] == 2
+}
+
+test "a backup keeps the widgets that are still here and gives up the rest" {
+    let m = below(9)
+    m.go(0)
+    m.place(.App(7))
+    let was = m.saved.clone()
+    m.place(.App(8))
+    was.sort = .Most
+    was.boards[0].items.push(bloody.board.Item { kind: .App(9), at: bloody.board.Spot { page: 3, x: 0, y: 0, w: 1, h: 1 } })
+    m.out.clear()
+    m.restored(move was, [])
+    assert m.saved.sort is .Most && count(m, .App(7)) == 1 && count(m, .App(8)) == 0 && count(m, .App(9)) == 0
+    assert m.out.len() == 1
+}
+
+test "a random game from home is the one shown, not the tile that was selected" {
+    let m = below(9)
+    m.saved.stats.push(bloody.store.Stat { key: "gba/3.gba", plays: 1, secs: 100, last: 5 })
+    m.refresh()
+    m.go(0)
+    // The tile of the last game shows that one itself.
+    m.act(.Open(3))
+    assert m.on_home() && m.peek == .Some(0)
+    m.act(.Open(5))
+    assert !m.on_home() && m.current() == .Some(5) && m.peek == .Some(0)
+}
+
+test "what a setting says fits on the screen that explains it" {
+    let m = below(3)
+    for c in [false, true] {
+        m.saved.classic = c
+        for p in 0..bloody.model.PAGES.len() {
+            m.act(.Settings)
+            for _ in 0..p { m.press(.Next) }
+            for r in m.menus[m.menus.len() - 1].rows { if r.about.len() > 58 { assert r.about == "shorter" } }
+            m.menus.clear()
+        }
+    }
+}
+
+test "a swap of the screens keeps the search and the marks" {
+    let m = library(23)
+    m.act(.Search)
+    m.typed("search", "game 1")
+    m.marked = [m.games[m.items[1]].key.clone()]
+    m.sel = 2
+    let (many, at) = (m.items.len(), m.items[2])
+    assert many > 2 && m.marked.len() == 1
+    let n = library(23)
+    n.resume = m.place_of()
+    n.resumed()
+    assert n.items.len() == many && n.found == m.found && n.items[n.sel] == at && n.marked == m.marked
+}
+
+test "the screens don't swap while games are being looked up" {
+    let m = library(3)
+    m.desk.of = 3
+    m.act(.Swap)
+    assert m.out.is_empty() && !m.toast.is_empty()
+    m.desk.of = 0
+    m.act(.Swap)
+    assert m.out.len() == 1
+}
+
+test "a finger gets through a long menu and the pages of the settings" {
+    let m = below(9)
+    m.act(.Settings)
+    m.act(.Settings)
+    let top = m.menus.len() - 1
+    m.swiped(true, 1)
+    let at = m.menus[top].at
+    assert at > 0
+    m.swiped(true, -1)
+    assert m.menus[top].at < at
+    m.swiped(false, 1)
+    assert m.menus[top].page == .Some(1)
+    m.swiped(false, -1)
+    assert m.menus[top].page == .Some(0)
+    m.menus.clear()
+    m.go(1)
+    m.press(.Menu)
+    assert m.menus[0].rows.len() > 8
+    m.swiped(true, 1)
+    assert m.menus[0].at > 6
+    m.swiped(true, -1)
+    m.swiped(true, -1)
+    assert m.menus[0].at == 0
+    m.menus.clear()
+    let sel = m.sel
+    m.swiped(true, 1)
+    assert m.sel == sel || m.saved.layout is .Scroll
+}
+
+test "nothing opens under the page about a game, and that page not over anything" {
+    let m = library(9)
+    for p in [bloody.model.Pod.Snaps, bloody.model.Pod.Shop, bloody.model.Pod.Quick, bloody.model.Pod.Lookup, bloody.model.Pod.Friends, bloody.model.Pod.Clubs, bloody.model.Pod.Apps] {
+        m.act(.Open(2))
+        assert m.info is .Some(_) && m.pod is .None
+        m.act(.Visit(p))
+        assert m.info is .None && m.pod == p
+    }
+}
+
+test "a widget whose adding is undone is given up, and an undo that did nothing isn't kept" {
+    let m = below(9)
+    m.go(0)
+    m.act(.Rearrange)
+    m.place(.App(7))
+    m.place(.App(7))
+    assert m.undo.len() == 1
+    m.press(.Prev)
+    assert count(m, .App(7)) == 0
+    m.out.clear()
+    m.press(.Back)
+    assert !m.arranging && m.out.len() == 1
+}
+
+test "a restored backup leaves the pinned pictures alone" {
+    let m = below(9)
+    m.go(0)
+    let was = m.saved.clone()
+    m.place(.Picture("/data/files/pins/1.png"))
+    m.out.clear()
+    m.restored(move was, [])
+    assert m.out.is_empty() && count(m, .Picture("/data/files/pins/1.png")) == 0
+}
+
+test "putting the keyboard away with a finger goes back to where it came from" {
+    let m = below(9)
+    m.act(.Settings)
+    m.act(.Seek)
+    assert m.keys is .Some(_)
+    m.on(.Close)
+    assert m.keys is .None && !m.menus.is_empty()
 }

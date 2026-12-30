@@ -10,6 +10,8 @@ pub struct Game {
     pub platform: u64
     /// A picture found beside the games, or empty.
     pub art: str
+    /// When the file was written, in seconds since 1970.
+    pub added: u64 = 0
 }
 
 const ART: [str; 8] = ["covers", "boxart", "images", "media", "box2dfront", "miximages", "icon", "screenshots"]
@@ -50,11 +52,20 @@ priv fn plainly(file: str, platforms: Vec<bloody.catalogue.Platform>) -> Option<
 pub fn title_of(file: str) -> str {
     let end = file.len()
     if bloody.catalogue.seek_last(file, ".") is .Some(dot) && dot > 0 { end = dot }
-    let s = std.text.show(file[..end]).replace("_", " ")
+    let s = std.text.show(file[..end])
+    // The number a 3DS title goes by.
+    if s.len() > 17 && s.byte(16) == ' ' && number_first(s) { s = std.text.show(s[17..]) }
+    // Files can't have a colon in their name, and get "Echoes_ Shadows" instead.
+    s = s.replace("_ ", ": ").replace("_", " ")
     for open in ["(", "["] {
         if bloody.catalogue.seek(s, open) is .Some(at) && at > 0 { s = std.text.show(s[..at]) }
     }
+    // The code on the cartridge, and all that a dumping tool wrote after it.
+    for code in [" CTR-P-", " CTR-N-", " KTR-P-", " KTR-N-"] {
+        if bloody.catalogue.seek(s, code) is .Some(at) && at > 0 { s = std.text.show(s[..at]) }
+    }
     s = std.text.show(s.trim())
+    if s.len() > 1 && s.ends_with(":") { s = std.text.show(s[..s.len() - 1]) }
     for word in ["The", "A", "An"] {
         if bloody.catalogue.seek(s, ", $word") is .Some(at) {
             let after = at + word.len() + 2
@@ -64,6 +75,12 @@ pub fn title_of(file: str) -> str {
         }
     }
     if s.is_empty() { std.text.show(file[..end]) } else { s }
+}
+
+/// Whether sixteen hexadecimal digits come first.
+priv fn number_first(s: str) -> bool {
+    for i in 0..16u64 { let c = s.byte(i); if !(c >= '0' && c <= '9' || c >= 'A' && c <= 'F' || c >= 'a' && c <= 'f') { return false } }
+    true
 }
 
 pub fn scan(root: str, platforms: Vec<bloody.catalogue.Platform>) -> Vec<Game> needs { std.sys.Fs } {
@@ -97,8 +114,16 @@ pub fn scan(root: str, platforms: Vec<bloody.catalogue.Platform>) -> Vec<Game> n
     out
 }
 
-priv fn found(p: bloody.catalogue.Platform, at: u64, dir: str, rel: str, file: str) -> Game {
-    Game { key: "${p.id}/$rel", path: "$dir/$rel", file: file.clone(), title: title_of(file), platform: at, art: "" }
+/// When a file was last written, in seconds since 1970, or 0 when it can't be told.
+priv fn written(path: str) -> u64 needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(path) catch { _ => return 0 }
+    (std.num.max<i64>(s.modified.ns, 0) / 1000000000).to_u64()
+}
+
+priv fn found(p: bloody.catalogue.Platform, at: u64, dir: str, rel: str, file: str) -> Game needs { std.sys.Fs } {
+    let path = "$dir/$rel"
+    let added = written(path)
+    Game { key: "${p.id}/$rel", path, file: file.clone(), title: title_of(file), platform: at, art: "", added }
 }
 
 priv fn walk(dir: str, under: str, at: u64, platforms: Vec<bloody.catalogue.Platform>, depth: u64, mut games: Vec<Game>)
@@ -141,6 +166,15 @@ pub fn is_picture(name: str) -> bool {
     low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp")
 }
 
+/// Where a game's cover is now, when the one it had went away.
+pub fn art_of(g: Game, platforms: Vec<bloody.catalogue.Platform>) -> str needs { std.sys.Fs } {
+    let one: Vec<Game> = [g.clone()]
+    one[0].art = ""
+    let end = bloody.catalogue.seek_last(g.path, "/") ?? 0
+    attach_art(std.text.show(g.path[..end]), 0, platforms, mut one)
+    one[0].art.clone()
+}
+
 /// The names a scraper may keep a game's pictures under: its folder's, and its console's when the two differ.
 pub fn shelves(dir: str, console: str) -> Vec<str> {
     let own = if bloody.catalogue.seek_last(dir, "/") is .Some(at) { std.text.show(dir[at + 1..]) } else { dir.clone() }
@@ -151,9 +185,14 @@ priv fn attach_art(dir: str, first: u64, platforms: Vec<bloody.catalogue.Platfor
     let pictures: std.Map<str, str> = std.Map.new()
     let names: Vec<str> = []
     for i in first..games.len() { for n in shelves(dir, platforms[games[i].platform].id) { if !names.contains(n) { names.push(n.clone()) } } }
-    // Beside the games first, then where scrapers keep them.
+    let consoles: Vec<str> = []
+    for i in first..games.len() { let id = platforms[games[i].platform].id.clone(); if !consoles.contains(id) { consoles.push(id) } }
+    // What somebody picked, then beside the games, then where scrapers keep them, and then what this app looked up.
     let places: Vec<(str, str)> = [("", dir.clone())]
-    for top in [SCRAPED, "${bloody.theme.COCOON}/downloaded_media"] { for n in names { places.push((n.clone(), "$top/$n")) } }
+    for top in [SCRAPED, "${bloody.theme.COCOON}/downloaded_media", bloody.lookup.MEDIA] { for n in names { places.push((n.clone(), "$top/$n")) } }
+    for c in consoles { for e in std.sys.Fs.list("${bloody.lookup.MEDIA}/$c/picked/cover") catch { _ => [] } {
+        if is_picture(e.name) { pictures.insert("picked:$c/${stem(e.name)}", "${bloody.lookup.MEDIA}/$c/picked/cover/${e.name}") }
+    } }
     for at in places { for sub in ART {
         for e in std.sys.Fs.list("${at.1}/$sub") catch { _ => [] } {
             if !is_picture(e.name) { continue }
@@ -163,7 +202,7 @@ priv fn attach_art(dir: str, first: u64, platforms: Vec<bloody.catalogue.Platfor
     } }
     for i in first..games.len() {
         let name = stem(games[i].file)
-        let from: Vec<str> = [""]
+        let from: Vec<str> = ["picked:${platforms[games[i].platform].id}", ""]
         for n in shelves(dir, platforms[games[i].platform].id) { from.push(n.clone()) }
         for n in from { if games[i].art.is_empty() { games[i].art = pictures.get("$n/$name") ?? "" } }
     }
@@ -175,12 +214,15 @@ test "cleans file names into titles" {
     assert title_of("(Unnamed).nes") == "(Unnamed)"
     assert title_of("Sonic Adventure 2.gdi") == "Sonic Adventure 2"
     assert title_of("Theme, Theory.gba") == "Theme, Theory"
+    assert title_of("00040000001B4000 Fire Emblem Echoes_ Shadows of Valentia CTR-P-AJJE v0.1.0 U.piratelegit 1 Game-decrypted.cci") == "Fire Emblem Echoes: Shadows of Valentia"
+    assert title_of("0004000000179800 Fire Emblem Fates - Special Edition CTR-P-BFZE v0.0.0 W.standard Game-decrypted.cci") == "Fire Emblem Fates - Special Edition"
+    assert title_of("1942 Joint Strike.zip") == "1942 Joint Strike" && title_of("0004000000179800.cci") == "0004000000179800" && title_of("Kirby_ (USA).gba") == "Kirby"
 }
 
 priv fn takes(id: str, exts: [str]) -> bloody.catalogue.Platform {
     let list: Vec<str> = []
     for x in exts { list.push(x.clone()) }
-    bloody.catalogue.Platform { id: id.clone(), name: id.clone(), color: 0, libretro: "", ignore: [], folders: [id.clone()]
+    bloody.catalogue.Platform { id: id.clone(), name: id.clone(), color: 0, libretro: [], ignore: [], folders: [id.clone()]
         players: [bloody.catalogue.Player { id: "p", name: "P", exts: move list, args: "" }] }
 }
 

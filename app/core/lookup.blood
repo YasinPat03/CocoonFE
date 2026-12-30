@@ -1,0 +1,604 @@
+/// Looks games up: covers, backdrops, logos, stories, pictures and how long they take, from the places that share those. What
+/// comes back goes into this app's own folder, and never in place of something that was there already.
+namespace bloody.lookup
+
+@derive(Copy, Eq) pub enum Kind { Cover, Hero, Logo, Words, Shots, Time }
+pub const KINDS: [Kind; 6] = [.Cover, .Hero, .Logo, .Words, .Shots, .Time]
+
+/// Where what was found lives, in folders named after the console.
+pub const MEDIA: str = "/storage/emulated/0/BloodyCocoon/media"
+
+pub fn Kind.place(k: Kind) -> u64 { match k { .Cover => 0, .Hero => 1, .Logo => 2, .Words => 3, .Shots => 4, .Time => 5 } }
+pub fn Kind.word(k: Kind) -> str { match k { .Cover => "cover", .Hero => "hero", .Logo => "logo", .Words => "words", .Shots => "shots", .Time => "time" } }
+pub fn Kind.name(k: Kind) -> str { match k { .Cover => "Cover", .Hero => "Backdrop", .Logo => "Logo", .Words => "Story", .Shots => "Pictures", .Time => "Length" } }
+pub fn kind_of(word: str) -> Option<Kind> { for k in KINDS { if k.word() == word { return .Some(k) } }; .None }
+
+/// What is known about a game's paperwork.
+pub struct Slip {
+    pub has: [bool; 6] = [false, false, false, false, false, false]
+    /// Where each was looked for in vain, a letter for each place.
+    pub tried: Vec<str> = ["", "", "", "", "", ""]
+    /// Something came from here, so looking again may find better.
+    pub ours: bool = false
+    /// Kinds that were there already. Those are never replaced.
+    pub theirs: [bool; 6] = [false, false, false, false, false, false]
+    /// The person picked another picture: the cover, the backdrop, the logo.
+    pub picked: [bool; 3] = [false, false, false]
+    /// What the places call it, and a page to read more.
+    pub called: str = ""
+    pub link: str = ""
+    /// Its number at HowLongToBeat.
+    pub hltb: str = ""
+}
+
+/// A picture that could be used instead.
+pub struct Sample { pub url: str, pub thumb: str, pub from: str }
+
+/// Choosing another picture for a game.
+pub struct Pick { pub key: str, pub kind: Kind, pub list: Vec<Sample> = [], pub sel: u64 = 0, pub top: u64 = 0, pub ready: bool = false, pub why: str = "" }
+
+pub struct Desk {
+    /// One for each game, in the order of the games.
+    pub slips: Vec<Slip> = []
+    /// Shows every game instead of only those with something missing.
+    pub every: bool = false
+    /// The games in the drawer. The row before them all is for everything at once.
+    pub list: Vec<u64> = []
+    pub sel: u64 = 0
+    pub top: u64 = 0
+    /// Games asked for and games done, or 0.
+    pub of: u64 = 0
+    pub done: u64 = 0
+    /// The game that is being looked up, and what landed for it so far.
+    pub now: str = ""
+    pub landed: [bool; 6] = [false, false, false, false, false, false]
+    /// Things found since it started.
+    pub found: u64 = 0
+    pub pick: Option<Pick> = .None
+    /// Goes up whenever something new lies in the folder, so that both screens read it again.
+    pub fresh: u64 = 0
+    /// The picture that was last replaced by another one of the same name, after a number that makes each time count.
+    pub stale: str = ""
+    /// The game that was asked for by name, to look up as soon as it is known what it lacks.
+    pub eager: str = ""
+}
+
+@derive(Eq) pub enum Do { All, Stop, One { game: u64, again: bool }, Options, Choose, Flip(Kind), Name(u64), Swap { game: u64, kind: Kind }, Take(u64), Back { game: u64, kind: Kind }, Read(u64), Length(u64), Drawer(bool), Row(u64), Nothing }
+
+pub const ROWS: u64 = 5
+/// How many hang on the board, across and down. Wide pictures get more room in twos.
+pub fn Kind.board(k: Kind) -> (u64, u64) { if k is .Hero || k is .Logo { (2, 3) } else { (3, 2) } }
+
+pub fn Desk.busy(d: Desk) -> bool { d.of > 0 }
+
+/// The places that may have something for a console, a letter for each: SteamGridDB, IGDB, libretro, Wikipedia, RetroAchievements.
+pub fn places(m: bloody.model.Model, platform: u64, k: Kind) -> str {
+    let p = m.platforms[platform]
+    let grid = if m.wallet.member(.Grid) { "s" } else { "" }
+    let igdb = if m.wallet.member(.Igdb) && p.igdb > 0 { "i" } else { "" }
+    let libretro = if p.libretro.is_empty() { "" } else { "l" }
+    match k {
+        .Cover => "$libretro$grid$igdb"
+        .Hero => "$grid$igdb"
+        .Logo => "$grid$libretro"
+        .Words => "${igdb}w"
+        .Shots => "$igdb$libretro"
+        .Time => "${if m.wallet.member(.Cheevos) && !p.cheevos.is_empty() { "r" } else { "" }}$igdb"
+    }
+}
+
+/// Whether the person wants this kind at all.
+pub fn wanted(m: bloody.model.Model, k: Kind) -> bool { !m.saved.skipped.contains(k.word()) }
+
+/// How a game stands with one kind: it has it, it could be looked for, or nobody who can be asked has it.
+@derive(Copy, Eq) pub enum Stamp { Have, Missing, Nobody, Closed }
+pub fn stamp(m: bloody.model.Model, game: u64, k: Kind) -> Stamp {
+    if game >= m.desk.slips.len() { return .Closed }
+    let slip = m.desk.slips[game]
+    if slip.has[k.place()] { return .Have }
+    let from_ = places(m, m.games[game].platform, k)
+    if from_.is_empty() { return .Closed }
+    let tried = slip.tried[k.place()]
+    for c in std.bytes.of_str(from_) { if !std.bytes.of_str(tried).contains(c) { return .Missing } }
+    .Nobody
+}
+
+pub fn missing(m: bloody.model.Model, game: u64) -> Vec<Kind> { [k for k in KINDS if wanted(m, k) && stamp(m, game, k) is .Missing] }
+
+pub fn open(mut m: bloody.model.Model, game: Option<u64>) {
+    m.menus.clear()
+    m.info = .None
+    m.pod = .Lookup
+    m.desk.pick = .None
+    m.wants.push(.Survey)
+    m.desk.eager = ""
+    if game is .Some(g) { m.desk.every = true; m.desk.list = [g]; m.desk.sel = 1; m.desk.eager = m.games[g].key.clone() }
+}
+
+/// Everything was counted again.
+pub fn surveyed(mut m: bloody.model.Model, move slips: Vec<Slip>) {
+    m.desk.slips = move slips
+    arrange(mut m)
+    let eager = m.desk.eager.clone()
+    m.desk.eager = ""
+    if eager.is_empty() || !(m.pod is .Lookup) || m.desk.now == eager { return }
+    if m.find_game(eager) is .Some(g) && !missing(m, g).is_empty() { act(mut m, .One { game: g, again: false }) }
+}
+
+/// Lists the drawer, and stays at the same game.
+pub fn arrange(mut m: bloody.model.Model) {
+    let held = current(m)
+    let list: Vec<u64> = []
+    for i in 0..m.games.len() {
+        if m.saved.hidden.contains(m.games[i].key) { continue }
+        if m.desk.every || !missing(m, i).is_empty() || held == .Some(i) { list.push(i) }
+    }
+    m.desk.list = move list
+    let at: u64 = 0
+    if held is .Some(g) { for i in 0..m.desk.list.len() { if m.desk.list[i] == g { at = i + 1 } } }
+    m.desk.sel = if held is .None { std.num.min<u64>(m.desk.sel, 0) } else if at > 0 { at } else { std.num.min<u64>(m.desk.sel, m.desk.list.len()) }
+    settle(mut m)
+}
+
+/// The game under the selection. The first row stands for all of them.
+pub fn current(m: bloody.model.Model) -> Option<u64> {
+    let at = m.desk.sel
+    if at > 0 && at <= m.desk.list.len() && m.desk.list[at - 1] < m.games.len() { .Some(m.desk.list[at - 1]) } else { .None }
+}
+
+/// Nothing is left to look up, and the drawer of what's missing is empty.
+pub fn tidy(m: bloody.model.Model) -> bool { !m.desk.every && !m.desk.busy() && m.desk.list.is_empty() && m.desk.slips.len() == m.games.len() }
+
+/// The first club that knows something the others don't, and that has yet to be joined.
+pub fn helper(m: bloody.model.Model) -> Option<bloody.clubs.Club> {
+    if !m.wallet.member(.Igdb) && !m.wallet.member(.Cheevos) { return .Some(.Igdb) }
+    if !m.wallet.member(.Grid) { .Some(.Grid) } else { .None }
+}
+
+/// The game under the selection has one of everything.
+pub fn whole(m: bloody.model.Model) -> bool {
+    let .Some(g) = current(m) else { return false }
+    if g >= m.desk.slips.len() { return false }
+    for h in m.desk.slips[g].has { if !h { return false } }
+    true
+}
+
+pub fn settle(mut m: bloody.model.Model) {
+    let at = m.desk.sel
+    if at < m.desk.top { m.desk.top = at } else if at >= m.desk.top + ROWS { m.desk.top = at + 1 - ROWS }
+    if m.desk.pick is .Some(p) {
+        let (across, down) = p.kind.board()
+        let line = p.sel / across
+        let top = if line < p.top { line } else if line >= p.top + down { line + 1 - down } else { p.top }
+        if top != p.top { let q = p.clone(); q.top = top; m.desk.pick = .Some(q) }
+    }
+}
+
+/// How many games lack something that somebody may have.
+pub fn lacking(m: bloody.model.Model) -> u64 {
+    let n: u64 = 0
+    for i in 0..m.games.len() { if !m.saved.hidden.contains(m.games[i].key) && !missing(m, i).is_empty() { n += 1 } }
+    n
+}
+
+pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
+    if m.desk.pick.clone() is .Some(p) {
+        let n = p.list.len()
+        let at = p.sel
+        let (across, _) = p.kind.board()
+        let to = match b {
+            .Left => if at > 0 { at - 1 } else { at }, .Right => if at + 1 < n { at + 1 } else { at }
+            .Up => if at >= across { at - across } else { at }
+            .Down => if at + across < n { at + across } else if n > 0 && at / across < (n - 1) / across { n - 1 } else { at }
+            _ => at
+        }
+        let q = p.clone()
+        q.sel = to
+        m.desk.pick = .Some(q.clone())
+        match b { .Accept => if n > 0 { act(mut m, .Take(at)) } else if p.ready && m.find_game(q.key) is .Some(g) { act(mut m, if q.why.is_empty() { .Name(g) } else { .Swap { game: g, kind: q.kind } }) }, .Back => m.desk.pick = .None, _ => {} }
+        settle(mut m)
+        return
+    }
+    let n = m.desk.list.len() + 1
+    match b {
+        .Up => if m.desk.sel > 0 { m.desk.sel -= 1 }
+        .Down => if m.desk.sel + 1 < n { m.desk.sel += 1 }
+        .Prev | .Next => act(mut m, .Drawer(!m.desk.every))
+        .Accept => if current(m) is .Some(g) { if missing(m, g).is_empty() || m.desk.now == m.games[g].key { act(mut m, .Options) } else { act(mut m, .One { game: g, again: false }) } }
+            else { act(mut m, if m.desk.busy() { .Stop } else { .All }) }
+        .Arrange => act(mut m, .Choose)
+        .Mark | .Menu => act(mut m, .Options)
+        .Back => m.leave()
+        _ => {}
+    }
+    settle(mut m)
+}
+
+pub fn touch(mut m: bloody.model.Model, at: u64) { if at == m.desk.sel { press(mut m, .Accept) } else if at <= m.desk.list.len() { m.desk.sel = at } }
+
+priv fn words(key: str, value: str) -> cocoon.node.Pair { bloody.model.pair(key, .Text(value.clone())) }
+
+/// Everything the places need to know about a game: what it is called, where it goes, and what to look for in which of them.
+pub fn job(m: bloody.model.Model, game: u64, kinds: Vec<Kind>, again: bool) -> cocoon.node.Node {
+    let g = m.games[game]
+    let p = m.platforms[g.platform]
+    let own = m.saved.called(g.key)
+    .Map([
+        words("key", g.key), words("title", if own.is_empty() { g.title } else { own }), words("name", bloody.library.trunk(g.file)), words("path", g.path)
+        words("dir", "$MEDIA/${p.id}"), words("console", p.id), bloody.model.pair("igdb", .Int("${p.igdb}")), bloody.model.pair("again", .Bool(again)), bloody.model.pair("told", .Bool(!own.is_empty())),
+        bloody.model.pair("libretro", .List([.Text(x.clone()) for x in p.libretro])), bloody.model.pair("cheevos", .List([.Int("$x") for x in p.cheevos])), words("set", m.saved.set_of(g.key)),
+        bloody.model.pair("kinds", .List([.Map([words("kind", k.word()), words("at", left(m, game, k, again))]) for k in kinds])),
+    ])
+}
+
+/// The places that weren't asked before, or all of them.
+priv fn left(m: bloody.model.Model, game: u64, k: Kind, again: bool) -> str {
+    let all = places(m, m.games[game].platform, k)
+    if again || game >= m.desk.slips.len() { return all }
+    let out = ""
+    let tried = m.desk.slips[game].tried[k.place()]
+    for c in all.chars() {
+        let asked = false
+        for x in tried.chars() { if x == c { asked = true } }
+        if !asked { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+priv fn send(mut m: bloody.model.Model, move jobs: Vec<cocoon.node.Node>, first: bool) {
+    m.out.push(.Map([words("do", "lookup"), bloody.model.pair("first", .Bool(first)), bloody.model.pair("list", .List(jobs))]))
+}
+
+pub fn act(mut m: bloody.model.Model, d: Do) {
+    match d {
+        .Nothing => m.menus.clear()
+        .Row(i) => touch(mut m, i)
+        .All => {
+            m.menus.clear()
+            if tidy(m) && !m.games.is_empty() && lacking(m) == 0 { if helper(m) is .Some(c) { bloody.clubs.open(mut m, .Some(c)) } else { act(mut m, .Drawer(true)) }; return }
+            if !m.online { m.toast = "Couldn't ask. This device is offline"; return }
+            let jobs: Vec<cocoon.node.Node> = []
+            for i in 0..m.games.len() {
+                if m.saved.hidden.contains(m.games[i].key) { continue }
+                let kinds = missing(m, i)
+                if !kinds.is_empty() { jobs.push(job(m, i, kinds, false)) }
+            }
+            if jobs.is_empty() { m.toast = if m.games.is_empty() { "No games to look up yet" } else { "Everything that can be found is here" }; return }
+            m.desk.of = jobs.len()
+            m.desk.done = 0
+            m.desk.found = 0
+            send(mut m, move jobs, false)
+        }
+        .One { game, again } => {
+            m.menus.clear()
+            if !m.online { m.toast = "Couldn't ask. This device is offline"; return }
+            let kinds = if again { [k for k in KINDS if wanted(m, k) && !places(m, m.games[game].platform, k).is_empty() && !(game < m.desk.slips.len() && m.desk.slips[game].theirs[k.place()])] } else { missing(m, game) }
+            if kinds.is_empty() { m.toast = "Nobody else to ask about that one"; return }
+            let jobs: Vec<cocoon.node.Node> = [job(m, game, kinds, again)]
+            if !m.desk.busy() { m.desk.done = 0; m.desk.found = 0 }
+            m.desk.of += 1
+            m.toast = if m.desk.of > 1 { "${m.games[game].title} is next" } else { "" }
+            send(mut m, move jobs, true)
+        }
+        .Stop => { m.menus.clear(); m.order("lookup stop", []) }
+        .Drawer(every) => { m.desk.every = every; m.desk.top = 0; m.desk.sel = 0; arrange(mut m) }
+        .Flip(k) => {
+            let _ = bloody.store.flip(mut m.saved.skipped, k.word())
+            m.dirty = true
+            let at = if m.menus.is_empty() { 0 } else { m.menus[m.menus.len() - 1].at }
+            let _ = try m.menus.pop()
+            choose(mut m)
+            m.menus[m.menus.len() - 1].at = at
+            arrange(mut m)
+        }
+        .Choose => choose(mut m)
+        .Options => options(mut m)
+        .Name(g) => { m.write("What is it called?", "lookup:${m.games[g].key}", if m.saved.called(m.games[g].key).is_empty() { std.text.lower(m.games[g].title) } else { m.saved.called(m.games[g].key) }) }
+        .Swap { game, kind } => {
+            m.menus.clear()
+            if !m.online { m.toast = "Couldn't ask. This device is offline"; return }
+            m.info = .None
+            m.pod = .Lookup
+            m.desk.pick = .Some(Pick { key: m.games[game].key.clone(), kind })
+            m.out.push(.Map([words("do", "lookup choices"), words("kind", kind.word()), bloody.model.pair("job", job(m, game, [kind], true))]))
+        }
+        .Take(i) => {
+            let .Some(p) = m.desk.pick else { return }
+            if i >= p.list.len() { return }
+            if i != p.sel { let q = p.clone(); q.sel = i; m.desk.pick = .Some(q); return }
+            let .Some(g) = m.find_game(p.key) else { return }
+            m.out.push(.Map([words("do", "lookup take"), words("kind", p.kind.word()), words("url", p.list[i].url), bloody.model.pair("job", job(m, g, [p.kind], true))]))
+            m.toast = "Pinning it up"
+            m.desk.pick = .None
+        }
+        .Back { game, kind } => { m.menus.clear(); m.out.push(.Map([words("do", "lookup take"), words("kind", kind.word()), words("url", ""), bloody.model.pair("job", job(m, game, [kind], true))])) }
+        .Read(g) => { m.menus.clear(); if g < m.desk.slips.len() { let url = m.desk.slips[g].link.clone(); m.order("browse", [("url", url)]) } }
+        .Length(g) => { m.menus.clear(); if g < m.desk.slips.len() { let url = "https://howlongtobeat.com/game/${m.desk.slips[g].hltb}"; m.order("browse", [("url", url)]) } }
+    }
+}
+
+/// What to look for, as a list of switches.
+priv fn choose(mut m: bloody.model.Model) {
+    let rows: Vec<bloody.model.Row> = []
+    for k in KINDS {
+        let from_: Vec<str> = []
+        for i in 0..m.platforms.len() { if (m.games.any { g => g.platform == i }) { let p = places(m, i, k); if !p.is_empty() { from_.push(p) } } }
+        rows.push(bloody.model.row(k.name(), if from_.is_empty() { "Needs a card" } else if wanted(m, k) { "On" } else { "Off" }, if from_.is_empty() { .Visit(.Clubs) } else { .Lookup(.Flip(k)) }))
+    }
+    rows.push(bloody.model.row("Membership cards", "More places", .Visit(.Clubs)))
+    m.show_menu("What to look for", move rows)
+}
+
+priv fn options(mut m: bloody.model.Model) {
+    let rows: Vec<bloody.model.Row> = []
+    let title = "Look games up"
+    if current(m) is .Some(g) {
+        title = m.games[g].title.clone()
+        game_rows(m, g, mut rows)
+    } else {
+        rows.push(if m.desk.busy() { bloody.model.row("Stop", "${m.desk.done} of ${m.desk.of}", .Lookup(.Stop)) } else { bloody.model.row("Look everything up", "${lacking(m)}", .Lookup(.All)) })
+    }
+    if m.desk.busy() && current(m) is .Some(_) { rows.push(bloody.model.row("Stop", "${m.desk.done} of ${m.desk.of}", .Lookup(.Stop))) }
+    rows.push(bloody.model.row("What to look for", "", .Lookup(.Choose)))
+    m.show_menu(title, move rows)
+}
+
+/// What can be done about one game's paperwork.
+pub fn game_rows(m: bloody.model.Model, g: u64, mut rows: Vec<bloody.model.Row>) {
+    let slip = if g < m.desk.slips.len() { m.desk.slips[g].clone() } else { Slip {} }
+    if !missing(m, g).is_empty() { rows.push(bloody.model.row("Look it up", "${missing(m, g).len()} missing", .Lookup(.One { game: g, again: false }))) }
+    rows.push(bloody.model.row("Wrong game?", "Tell it the name", .Lookup(.Name(g))))
+    for k in [Kind.Cover, .Hero, .Logo] {
+        if !places(m, m.games[g].platform, k).is_empty() { rows.push(bloody.model.row("Another ${std.text.lower(k.name())}", "", .Lookup(.Swap { game: g, kind: k }))) }
+        if slip.picked[k.place()] { rows.push(bloody.model.row("The old ${std.text.lower(k.name())}", "", .Lookup(.Back { game: g, kind: k }))) }
+    }
+    if slip.ours { rows.push(bloody.model.row("Look it up again", "", .Lookup(.One { game: g, again: true }))) }
+    if !slip.link.is_empty() { rows.push(bloody.model.row("Read more", if slip.link.contains("wikipedia") { "Wikipedia" } else { "IGDB" }, .Lookup(.Read(g)))) }
+    if !slip.hltb.is_empty() { rows.push(bloody.model.row("How long to beat", "HowLongToBeat", .Lookup(.Length(g)))) }
+    rows.push(bloody.model.row("Game info", "", .Open(g)))
+}
+
+/// The person said what a game is called.
+pub fn renamed(mut m: bloody.model.Model, key: str, name: str) {
+    let .Some(g) = m.find_game(key) else { return }
+    m.saved.call(key, name)
+    // Another game has other trophies.
+    m.saved.tie(key, "")
+    m.prizes.sets.retain { s => s.key != key }
+    m.dirty = true
+    act(mut m, .One { game: g, again: true })
+}
+
+/// There is something new to read, and `path` holds another picture than before.
+priv fn replaced(mut m: bloody.model.Model, path: str) {
+    m.desk.fresh += 1
+    if !path.is_empty() { m.desk.stale = "${m.desk.fresh} $path" }
+}
+
+priv fn game_named(m: bloody.model.Model, key: str) -> Option<str> { if m.find_game(key) is .Some(g) { .Some(m.games[g].title.clone()) } else { .None } }
+
+priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
+
+/// News from the places.
+pub fn news(mut m: bloody.model.Model, n: cocoon.node.Node) {
+    let key = bloody.catalogue.text(n, "key")
+    let game = m.find_game(key)
+    match bloody.catalogue.text(n, "state") {
+        "now" => { m.desk.now = key; m.desk.landed = [false, false, false, false, false, false] }
+        "got" => {
+            let .Some(k) = kind_of(bloody.catalogue.text(n, "kind")) else { return }
+            m.desk.landed[k.place()] = true
+            m.desk.found += 1
+            replaced(mut m, if bloody.catalogue.text(n, "again") == "True" { bloody.catalogue.text(n, "path") } else { "" })
+            if game is .Some(g) {
+                if g < m.desk.slips.len() { m.desk.slips[g].has[k.place()] = true; m.desk.slips[g].ours = true }
+                if k is .Cover { m.games[g].art = bloody.catalogue.text(n, "path") }
+            }
+        }
+        "done" => {
+            m.desk.done = std.num.min<u64>(m.desk.done + 1, m.desk.of)
+            if game is .Some(g) && g < m.desk.slips.len() {
+                m.desk.slips[g].called = bloody.catalogue.text(n, "called")
+                m.desk.slips[g].link = bloody.catalogue.text(n, "link")
+                m.desk.slips[g].hltb = bloody.catalogue.text(n, "hltb")
+                for x in n.items_at("tried") { if kind_of(bloody.catalogue.text(x, "kind")) is .Some(k) { m.desk.slips[g].tried[k.place()] = bloody.catalogue.text(x, "at") } }
+            }
+        }
+        "end" => {
+            let (done, of) = (m.desk.done, m.desk.of)
+            m.desk.of = 0
+            m.desk.done = 0
+            let last = m.desk.now.clone()
+            m.desk.now = ""
+            m.desk.fresh += 1
+            let why = bloody.catalogue.text(n, "why")
+            m.toast = if why == "offline" { "Couldn't go on. This device is offline" } else if why == "stopped" { "Stopped. What was found stays" }
+                else if m.desk.found == 0 { if of == 1 { if game_named(m, last) is .Some(t) { "Nobody knows more about $t" } else { "Nobody knew more about it" } } else { "Nobody knew more about them" } }
+                else if of == 1 { if m.desk.found == 1 { "Found 1 thing" } else { "Found ${m.desk.found} things" } } else { "Found ${m.desk.found} things for $done games" }
+            arrange(mut m)
+        }
+        "choices" => {
+            let .Some(p) = m.desk.pick else { return }
+            if p.key != key || p.kind.word() != bloody.catalogue.text(n, "kind") { return }
+            let list: Vec<Sample> = [Sample { url: bloody.catalogue.text(x, "url"), thumb: bloody.catalogue.text(x, "thumb"), from: bloody.catalogue.text(x, "from") } for x in n.items_at("list")]
+            m.desk.pick = .Some(Pick { key, kind: p.kind, list: move list, ready: true, why: bloody.catalogue.text(n, "why") })
+        }
+        "took" => {
+            let .Some(k) = kind_of(bloody.catalogue.text(n, "kind")) else { return }
+            let path = bloody.catalogue.text(n, "path")
+            replaced(mut m, path)
+            if game is .Some(g) {
+                if k is .Cover { if path.is_empty() { m.wants.push(.Art(g)) } else { m.games[g].art = path.clone() } }
+                m.toast = if bloody.catalogue.text(n, "back") == "True" { "Back to the old ${std.text.lower(k.name())}" } else { "${m.games[g].title} has a new ${std.text.lower(k.name())}" }
+            }
+            m.wants.push(.Survey)
+        }
+        _ => m.toast = "Couldn't get that picture"
+    }
+}
+
+/// Small letters, and none of their accents.
+pub fn unaccented(title: str) -> str {
+    let s = std.text.lower(title)
+    for x in [("\u{e9}", "e"), ("\u{e8}", "e"), ("\u{ea}", "e"), ("\u{eb}", "e"), ("\u{e1}", "a"), ("\u{e0}", "a"), ("\u{e2}", "a"), ("\u{e4}", "a"), ("\u{e5}", "a"), ("\u{f6}", "o"), ("\u{f3}", "o"), ("\u{f4}", "o"), ("\u{f8}", "o"), ("\u{fc}", "u"), ("\u{fa}", "u"), ("\u{fb}", "u")
+        ("\u{ed}", "i"), ("\u{ee}", "i"), ("\u{ef}", "i"), ("\u{f1}", "n"), ("\u{e7}", "c")] { s = s.replace(x.0, x.1) }
+    s
+}
+
+/// Letters without their accents, digits, and none of the words that come and go.
+pub fn plain(title: str) -> str {
+    let s = unaccented(title)
+    for x in [("&", " and "), ("'", ""), ("\u{2019}", "")] { s = s.replace(x.0, x.1) }
+    let out = ""
+    let word = ""
+    let all = "$s "
+    for c in all.chars() {
+        if c >= 97 && c <= 122 || c >= 48 && c <= 57 { std.text.push_char(mut word, c); continue }
+        if word != "the" && word != "version" && word != "a" && word != "an" { out = "$out$word" }
+        word = ""
+    }
+    out
+}
+
+// Taking stock
+
+/// The names in a folder, without their endings.
+priv fn names(dir: str, pictures: bool) -> std.Map<str, bool> needs { std.sys.Fs } {
+    let out: std.Map<str, bool> = std.Map.new()
+    for e in std.sys.Fs.list(dir) catch { _ => [] } { if !pictures || bloody.library.is_picture(e.name) { out.insert(bloody.library.stem(e.name), true) } }
+    out
+}
+
+priv fn within(all: std.Map<str, std.Map<str, bool>>, at: str, name: str) -> bool { let in_ = all.get(at) catch { _ => return false }; in_.contains(name) }
+
+/// Reads one of the notes that are kept with what was found.
+pub fn note(bytes: [u8]) -> cocoon.node.Node { cocoon.node.from_json(bytes) catch { _ => .Null } }
+
+/// What every game has and lacks. Each folder is read once.
+pub fn survey(root: str, games: Vec<bloody.library.Game>, platforms: Vec<bloody.catalogue.Platform>) -> Vec<Slip> needs { std.sys.Fs } {
+    let folders: std.Map<str, std.Map<str, bool>> = std.Map.new()
+    let told: std.Map<str, std.Map<str, bool>> = std.Map.new()
+    let out: Vec<Slip> = []
+    for g in games {
+        let id = platforms[g.platform].id.clone()
+        let slip = Slip {}
+        let name = bloody.library.stem(g.file)
+        let own = "$MEDIA/$id"
+        let at = bloody.details.around(root, g.path, id)
+        slip.has[0] = !g.art.is_empty()
+        slip.theirs[0] = slip.has[0] && !g.art.starts_with(MEDIA)
+        for k in [(1u64, bloody.details.HEROES.to_vec()), (2u64, bloody.details.LOGOS.to_vec()), (4u64, bloody.details.SHOTS.to_vec())] {
+            for dir in at.places { for sub in k.1 {
+                let path = "$dir/$sub"
+                if !folders.contains(path) { folders.insert(path.clone(), names(path, true)) }
+                if within(folders, path, name) { slip.has[k.0] = true; if dir != own { slip.theirs[k.0] = true } }
+            } }
+        }
+        for i in 0..3u64 {
+            let path = "$own/picked/${[Kind.Cover, .Hero, .Logo][i].word()}"
+            if !folders.contains(path) { folders.insert(path.clone(), names(path, true)) }
+            if within(folders, path, name) { slip.picked[i] = true; slip.has[i] = true }
+        }
+        for l in at.lists {
+            if !told.contains(l) { told.insert(l.clone(), bloody.details.described(l)) }
+            if within(told, l, at.inside) { slip.has[3] = true; slip.theirs[3] = true }
+        }
+        let cards = "$own/cards"
+        if !folders.contains(cards) { folders.insert(cards.clone(), names(cards, false)) }
+        if within(folders, cards, name) {
+            let n = note(std.sys.Fs.read("$cards/${bloody.library.trunk(g.file)}.json") catch { _ => Vec.new<u8>() })
+            slip.ours = true
+            slip.called = bloody.catalogue.text(n, "called")
+            slip.link = bloody.catalogue.text(n, "link")
+            slip.hltb = bloody.catalogue.text(n, "hltb")
+            if !bloody.catalogue.text(n, "about").is_empty() { slip.has[3] = true }
+            if number(n, "beat") > 0 || number(n, "complete") > 0 { slip.has[5] = true }
+            for x in n.items_at("tried") { if kind_of(bloody.catalogue.text(x, "kind")) is .Some(k) { slip.tried[k.place()] = bloody.catalogue.text(x, "at") } }
+        }
+        out.push(move slip)
+    }
+    out
+}
+
+test "titles match whatever they are written with" {
+    assert plain("Pok\u{e9}mon Emerald Version") == plain("Pokemon - Emerald") && plain("The Legend of Zelda: A Link to the Past") == plain("Legend of Zelda, Link to Past")
+    assert plain("Sonic 2") != plain("Sonic 3") && plain("Ratchet & Clank") == plain("Ratchet and Clank")
+}
+
+priv fn say(mut m: bloody.model.Model, s: str) { news(mut m, cocoon.node.from_json(std.bytes.of_str(s)) catch { _ => .Null }) }
+
+priv fn desk() -> bloody.model.Model {
+    let m = bloody.model.Model { granted: true, ready: true, scanned: true, online: true, now: 100000 }
+    m.platforms = [bloody.catalogue.Platform { id: "gba", name: "GBA", color: 0, libretro: ["Nintendo - GBA"], ignore: [], folders: [], players: [], igdb: 24, cheevos: [5] }]
+    for t in ["Alpha", "Beta", "Gamma"] { m.games.push(bloody.library.Game { key: "gba/$t.gba", path: "/r/gba/$t.gba", file: "$t.gba", title: t.clone(), platform: 0, art: "" }) }
+    m
+}
+
+test "counts what is there, whoever left it" {
+    provide { std.sys.MemFs } {
+        for f in ["/r/gba/covers/Alpha.png", "/r/gba/fanart/alpha.jpg", "${bloody.library.SCRAPED}/gba/marquees/Beta.png", "$MEDIA/gba/screenshots/Beta.png", "$MEDIA/gba/picked/hero/Gamma.png"] {
+            let .Some(cut) = bloody.catalogue.seek_last(f, "/") else { continue }
+            std.sys.Fs.make_dir_all(std.text.show(f[..cut])) catch { _ => { assert false; return } }
+            std.sys.Fs.write(f, [1]) catch { _ => { assert false; return } }
+        }
+        std.sys.Fs.make_dir_all("$MEDIA/gba/cards") catch { _ => { assert false; return } }
+        std.sys.Fs.write("$MEDIA/gba/cards/Beta.json", b"{\"called\":\"Beta!\",\"about\":\"A story\",\"complete\":3600,\"tried\":[{\"kind\":\"hero\",\"at\":\"s\"}]}") catch { _ => { assert false; return } }
+        std.sys.Fs.write("/r/gba/gamelist.xml", b"<game><path>./Gamma.gba</path><desc>Words</desc></game><game><path>./Alpha.gba</path></game>") catch { _ => { assert false; return } }
+        let m = desk()
+        m.games[0].art = "/r/gba/covers/Alpha.png"
+        let s = survey("/r", m.games, m.platforms)
+        assert s[0].has == [true, true, false, false, false, false] && !s[0].ours && s[0].theirs[0] && s[0].theirs[1] && s[1].theirs[2] && !s[1].theirs[4]
+        assert s[1].has == [false, false, true, true, true, true] && s[1].ours && s[1].called == "Beta!" && s[1].tried[1] == "s"
+        assert s[2].has == [false, true, false, true, false, false] && s[2].picked == [false, true, false]
+    }
+}
+
+test "asks only those who may know, and once" {
+    let m = desk()
+    open(mut m, .None)
+    surveyed(mut m, [Slip {}, Slip { has: [true, true, true, true, true, true] }, Slip { has: [true, false, false, true, true, false], tried: ["", "", "l", "", "", ""] }])
+    // Without any card: libretro and Wikipedia.
+    assert missing(m, 0) == [Kind.Cover, .Logo, .Words, .Shots] && stamp(m, 0, .Hero) is .Closed && stamp(m, 2, .Logo) is .Nobody
+    assert m.desk.list == [0] && lacking(m) == 1
+    m.wallet.cards[2].state = .In
+    arrange(mut m)
+    assert m.desk.list == [0, 2] && missing(m, 2) == [Kind.Hero, .Logo]
+    m.saved.skipped = ["hero", "logo"]
+    arrange(mut m)
+    assert m.desk.list == [0]
+    m.saved.skipped = []
+    arrange(mut m)
+    m.press(.Accept)
+    assert m.desk.of == 2 && m.out.len() == 1
+    say(mut m, "{\"state\":\"now\",\"key\":\"gba/Alpha.gba\"}")
+    say(mut m, "{\"state\":\"got\",\"key\":\"gba/Alpha.gba\",\"kind\":\"cover\",\"path\":\"/m/a.png\"}")
+    assert m.games[0].art == "/m/a.png" && m.desk.landed[0] && m.desk.slips[0].has[0]
+    say(mut m, "{\"state\":\"done\",\"key\":\"gba/Alpha.gba\",\"called\":\"Alpha\",\"tried\":[{\"kind\":\"logo\",\"at\":\"sl\"}]}")
+    assert m.desk.done == 1 && stamp(m, 0, .Logo) is .Nobody
+    m.press(.Accept)
+    assert m.out.len() == 2
+    say(mut m, "{\"state\":\"end\",\"why\":\"stopped\"}")
+    assert !m.desk.busy() && m.toast.starts_with("Stopped")
+}
+
+test "another picture can be chosen, and another name" {
+    let m = desk()
+    open(mut m, .Some(1))
+    m.out.clear()
+    surveyed(mut m, [Slip {}, Slip {}, Slip {}])
+    // A game that was asked for is looked up right away, and only then.
+    assert current(m) == .Some(1) && m.out.len() == 1 && m.desk.of == 1
+    surveyed(mut m, [Slip {}, Slip {}, Slip {}])
+    assert m.out.len() == 1
+    say(mut m, "{\"state\":\"end\"}")
+    m.out.clear()
+    m.act(.Lookup(.Swap { game: 1, kind: .Cover }))
+    assert m.desk.pick is .Some(_)
+    news(mut m, cocoon.node.from_json(b"{\"state\":\"choices\",\"key\":\"gba/Beta.gba\",\"kind\":\"cover\",\"list\":[{\"url\":\"https://a/1\"},{\"url\":\"https://a/2\"}]}") catch { _ => .Null })
+    m.press(.Right)
+    m.out.clear()
+    m.press(.Accept)
+    assert m.desk.pick is .None && m.out.len() == 1 && m.pod is .Lookup
+    m.typed("lookup:gba/Beta.gba", "Beta Two")
+    assert m.saved.called("gba/Beta.gba") == "Beta Two" && m.desk.of == 1
+}

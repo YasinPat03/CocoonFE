@@ -4,10 +4,16 @@ namespace bloody.details
 /// Where ES-DE keeps the lists it writes, in folders named after the console.
 const LISTS: str = "/storage/emulated/0/ES-DE/gamelists"
 
-/// What is known about the game at `path`, which is for `console` but may lie in another one's folder.
-pub fn load(root: str, path: str, console: str) -> bloody.model.Details needs { std.sys.Fs } {
-    if path.len() <= root.len() + 1 { return bloody.model.Details {} }
-    let inside = std.text.show(path[root.len() + 1..])
+/// The folders a scraper may have used for each kind of picture.
+pub const HEROES: [str; 3] = ["fanart", "fanarts", "hero"]
+pub const LOGOS: [str; 4] = ["marquees", "wheel", "logos", "logo"]
+pub const SHOTS: [str; 4] = ["screenshots", "titlescreens", "screenshot_title", "screenshot_gameplay"]
+
+/// Where to look for what is known about a game: its folder and its name inside that, then lists and folders of pictures.
+pub struct Around { pub home: str, pub inside: str, pub lists: Vec<str>, pub places: Vec<str> }
+
+pub fn around(root: str, path: str, console: str) -> Around {
+    let inside = if path.len() > root.len() + 1 { std.text.show(path[root.len() + 1..]) } else { "" }
     let home = root.clone()
     if bloody.catalogue.seek(inside, "/") is .Some(at) { home = "$root/${std.text.show(inside[..at])}"; inside = std.text.show(inside[at + 1..]) }
     let names = bloody.library.shelves(home, console)
@@ -15,26 +21,65 @@ pub fn load(root: str, path: str, console: str) -> bloody.model.Details needs { 
     let places: Vec<str> = [home.clone()]
     for n in names { lists.push("$LISTS/$n/gamelist.xml") }
     for top in [bloody.library.SCRAPED, "${bloody.theme.COCOON}/downloaded_media"] { for n in names { places.push("$top/$n") } }
+    // What this app looked up comes last, so that it never takes the place of anything.
+    places.push("${bloody.lookup.MEDIA}/$console")
+    Around { home, inside, lists: move lists, places: move places }
+}
+
+/// The games a list describes.
+pub fn described(list: str) -> std.Map<str, bool> needs { std.sys.Fs } {
+    let out: std.Map<str, bool> = std.Map.new()
+    let src = std.sys.Fs.read(list) catch { _ => [] }
+    if src.is_empty() { return out }
+    for part in std.text.from_utf8_lossy(src).split("<game") { if !field(part, "desc").is_empty() { out.insert(inside_of(part), true) } }
+    out
+}
+
+priv fn inside_of(part: str) -> str { let path = field(part, "path"); if path.starts_with("./") { std.text.show(path[2..]) } else { path } }
+
+/// What is known about the game at `path`, which is for `console` but may lie in another one's folder.
+pub fn load(root: str, path: str, console: str) -> bloody.model.Details needs { std.sys.Fs } {
+    if path.len() <= root.len() + 1 { return bloody.model.Details {} }
+    let at = around(root, path, console)
+    let (home, inside, places) = (at.home.clone(), at.inside.clone(), at.places.clone())
     let d = bloody.model.Details {}
-    for l in lists {
+    for l in at.lists {
         let src = std.sys.Fs.read(l) catch { _ => [] }
         if src.is_empty() { continue }
         d = find(std.text.from_utf8_lossy(src), inside)
         if !d.about.is_empty() || !d.maker.is_empty() || !d.genre.is_empty() { break }
     }
     let name = if bloody.catalogue.seek_last(inside, "/") is .Some(cut) { std.text.show(inside[cut + 1..]) } else { inside.clone() }
-    d.fanart = file(places, ["fanart", "fanarts", "hero"], name, false)
-    d.logo = file(places, ["marquees", "wheel", "logos", "logo"], name, false)
-    for kind in ["screenshots", "titlescreens", "screenshot_title", "screenshot_gameplay"] {
+    let picked: Vec<str> = ["${bloody.lookup.MEDIA}/$console/picked"]
+    let hero: Vec<str> = ["hero"]
+    let logo: Vec<str> = ["logo"]
+    d.fanart = file(picked, hero, name, false)
+    if d.fanart.is_empty() { d.fanart = file(places, HEROES.to_vec(), name, false) }
+    d.logo = file(picked, logo, name, false)
+    if d.logo.is_empty() { d.logo = file(places, LOGOS.to_vec(), name, false) }
+    for kind in SHOTS {
         let shot = file(places, [kind.clone()], name, false)
         if !shot.is_empty() { d.shots.push(shot) }
     }
+    add(mut d, bloody.lookup.note(std.sys.Fs.read("${bloody.lookup.MEDIA}/$console/cards/${bloody.library.trunk(name)}.json") catch { _ => Vec.new<u8>() }))
     if d.fanart.is_empty() && !d.shots.is_empty() { d.fanart = d.shots[0].clone() }
     // The list may name a video that isn't called what the game is.
     let named = if d.video.starts_with("./") { "$home/${std.text.show(d.video[2..])}" } else { d.video.clone() }
     d.video = if is_film(named) && named.starts_with("/") && (std.sys.Fs.exists(named) catch { _ => false }) { named }
         else { file(places, ["videos", "video", "videos_normalized", "video_gameplay", "video_trailer", "snap", "trailers", "movies"], name, true) }
     d
+}
+
+/// Fills in what is still open from what was looked up.
+priv fn add(mut d: bloody.model.Details, n: cocoon.node.Node) {
+    if d.about.is_empty() { d.about = bloody.catalogue.text(n, "about"); if !d.about.is_empty() { d.from = bloody.catalogue.text(n, "from") } }
+    if d.maker.is_empty() { d.maker = bloody.catalogue.text(n, "maker") }
+    if d.genre.is_empty() { d.genre = bloody.catalogue.text(n, "genre") }
+    if d.released.is_empty() { d.released = bloody.catalogue.text(n, "released") }
+    if d.players.is_empty() { d.players = bloody.catalogue.text(n, "players") }
+    d.beat = std.num.parse_u64(bloody.catalogue.text(n, "beat")) ?? 0
+    d.complete = std.num.parse_u64(bloody.catalogue.text(n, "complete")) ?? 0
+    d.timed = bloody.catalogue.text(n, "timed")
 }
 
 /// Where the videos of a game's console go.
@@ -63,9 +108,7 @@ priv fn file(places: Vec<str>, kinds: Vec<str>, game: str, film: bool) -> str ne
 
 pub fn find(xml: str, inside: str) -> bloody.model.Details {
     for part in xml.split("<game") {
-        let path = field(part, "path")
-        if path.starts_with("./") { path = std.text.show(path[2..]) }
-        if path != inside { continue }
+        if inside_of(part) != inside { continue }
         let date = field(part, "releasedate")
         return bloody.model.Details {
             about: field(part, "desc")

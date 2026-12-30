@@ -1,0 +1,217 @@
+/// All apps: the drawer, an app on the home screen, and what the large screen makes of one.
+namespace bloody.shell.view
+
+const APPS_ICON: str = bloody.shell.icons.WIDGET
+const APPS_COLOR: u32 = 0x4C6FF0
+/// The mark of what is pinned.
+const PIN_ON: str = "s:solid_star:12"
+
+/// An app's icon on a plate of its own, as round as everything else. Until it is there, its first letter is.
+priv fn app_icon(s: App, t: bloody.theme.Theme, a: Option<bloody.apps.Entry>, size: f32, mut v: ui.View<bloody.model.Msg>) {
+    let edge = size * 0.035
+    let plate = v.style(ui.Style { bg: .Some(rgb(if t.dark { t.panel } else { 0xFFFFFF })), radius: bend(t, size), shadow_blur: 7.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.42 } else { 0.24 } })
+    v.stack("plate", ui.Box { w: .Fixed(size), h: .Fixed(size), style: plate }) { mut v =>
+        put(mut v, "in", edge, edge) { mut v =>
+            let clip = v.style(ui.Style { radius: more(bend(t, size) - edge, 2.0), clip_children: true })
+            let room = size - edge * 2.0
+            v.stack("clip", ui.Box { w: .Fixed(room), h: .Fixed(room), style: clip }) { mut v =>
+                if a is .Some(x) && s.find_art(bloody.apps.picture(x)) is .Some(i) { fill(mut v, "p", s.art[i], room, room, 1.0, true); return }
+                v.col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    if a is .Some(x) && x.letter != "#" {
+                        let ink = centered(mut v, size * 0.44, ui.FACE_BOLD, t.dim)
+                        v.text_box("l", x.letter, .Fixed(room), .Hug, ink)
+                    } else { icon(mut v, "i", APPS_ICON, size * 0.44, t.dim) }
+                }
+            }
+        }
+    }
+}
+
+/// The letters that there are apps under, between the buttons that go from one to the next. While somebody looks for a name, that.
+priv fn letters(s: App, t: bloody.theme.Theme, x: f32, wide: f32, mut v: ui.View<bloody.model.Msg>) {
+    put(mut v, "letters", x, HEAD_Y) { mut v =>
+        if !s.m.apps.find.is_empty() {
+            raised(mut v, t, "find", ui.Box { w: .Fixed(wide), h: .Fixed(HEAD_H) }, R_SMALL, .Stack) { mut v =>
+                v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    icon(mut v, "i", bloody.shell.icons.SEARCH, 18.0, strong(t))
+                    let ink = font(mut v, PT_ROW, ui.FACE_BOLD, t.text)
+                    v.text_box("t", fit(s.m.apps.find, wide - 160.0, PT_ROW), .Fill, .Hug, ink)
+                    key_cap(mut v, "b", s.m.letter(.Back), t)
+                    let small = font(mut v, 14.0, ui.FACE_SEMIBOLD, t.dim)
+                    v.text("c", "Clear", small)
+                }
+                hit(mut v, "Clear the search", .App(.Clear))
+            }
+            return
+        }
+        let all = bloody.apps.letters(s.m)
+        raised(mut v, t, "bar", ui.Box { w: .Fixed(wide), h: .Fixed(HEAD_H), align: .Center }, R_SMALL, .Row) { mut v =>
+            turner(t, "L1", "Previous letter", .Press(.Prev), 38.0, mut v)
+            let each: f32 = 28.0
+            let fits = std.num.max<u64>(((wide - 76.0) / each).to_u64(), 1)
+            let at = bloody.apps.under(all, s.m.apps.sel)
+            // The one that is on stays in the middle where it can.
+            let first = if all.len() <= fits || at < fits / 2 { 0 } else { std.num.min<u64>(at - fits / 2, all.len() - fits) }
+            v.row("all", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                for i in first..std.num.min<u64>(first + fits, all.len()) {
+                    let on = i == at
+                    v.stack("l$i", ui.Box { w: .Fixed(each), h: .Fill }) { mut v =>
+                        if on { put(mut v, "on", 0.0, 6.5) { mut v => shaded(mut v, "g", 28.0, 28.0, 10.0, rgb(t.accent), rgb(t.accent2)) } }
+                        v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            let color = if on { ink_on(t.accent2) } else { t.dim }
+                            if all[i].0 == bloody.apps.PINNED { icon(mut v, "i", bloody.shell.icons.STAR, if on { 17.0 } else { 14.0 }, color) } else {
+                                let ink = centered(mut v, if on { 18.0 } else { 14.0 }, if on { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, color)
+                                v.text_box("t", all[i].0, .Fixed(each), .Hug, ink)
+                            }
+                        }
+                        if !on { hit(mut v, if all[i].0 == bloody.apps.PINNED { "Pinned" } else { all[i].0.clone() }, .App(.Letter(i))) }
+                    }
+                }
+            }
+            turner(t, "R1", "Next letter", .Press(.Next), 38.0, mut v)
+        }
+    }
+}
+
+pub fn drawer(s: App, t: bloody.theme.Theme, mut v: ui.View<bloody.model.Msg>) {
+    let x = s.m.apps
+    let n = x.list.len()
+    let title = if x.picking { "Pick an app" } else { "All apps" }
+    put(mut v, "back", EDGE, HEAD_Y) { mut v => header(s, t, title, mut v) }
+    if n > 0 || !x.find.is_empty() { letters(s, t, after_header(title), s.m.width - after_header(title) - EDGE, mut v) }
+    if n == 0 {
+        let (says, more_) = bloody.apps.why(s.m)
+        blank(s, t, says, more_, match x.state { .Waiting => "s:school_backpack:-8", .Failed => "s:pixels_tilted_nap:-8", .Open => "s:snail:8" }, mut v)
+        let word = bloody.apps.main_word(s.m)
+        // Nothing to look through means nothing to look for either.
+        if !word.is_empty() && s.m.keys is .None { lone(s, t, if word == "Hidden apps" { bloody.shell.icons.EYE } else { bloody.shell.icons.AGAIN }, word, .App(bloody.apps.main(s.m)), mut v) }
+        return
+    }
+    let r = bloody.apps.room(s.m)
+    let first = x.top * bloody.apps.ACROSS
+    let end = std.num.min<u64>(first + bloody.apps.ACROSS * r.rows, n)
+    let left = (r.w - r.icon) / 2.0
+    let kick = tap(s, mut v)
+    // One line fits when the screen is very low.
+    let two = r.h - r.icon >= 40.0
+    for i in first..end {
+        let a = x.all[x.list[i]].clone()
+        let (px, py) = (r.x + r.w * ((i - first) % bloody.apps.ACROSS).to_f32(), r.y + r.h * ((i - first) / bloody.apps.ACROSS).to_f32())
+        let on = i == x.sel
+        if on { ring(s, mut v, t, px + left, py + 6.0, r.icon, r.icon, bend(t, r.icon), RING_ROW) }
+        put(mut v, "a${a.id}", px, py) { mut v =>
+            let glide = v.style(ui.Style { transition: .Curve(TRAIL.enter), animate: true })
+            v.stack("at", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: glide }) { mut v =>
+                put(mut v, "icon", left, 6.0) { mut v =>
+                    let tapped = v.style(ui.Style { scale: 1.0 + if on { kick * 0.08 } else { 0.0 } })
+                    v.stack("tapped", ui.Box { w: .Fixed(r.icon), h: .Fixed(r.icon), style: tapped }) { mut v => app_icon(s, t, .Some(a.clone()), r.icon, mut v) }
+                }
+                if bloody.apps.pinned(s.m, a.id) { put(mut v, "pin", left + r.icon * 0.72, 6.0 - r.icon * 0.1) { mut v => popped(mut v, 0.0, if on { kick * 14.0 } else { 0.0 }, r.icon * 0.38) { mut v => print(s, mut v, "p", PIN_ON, r.icon * 0.38) } } }
+                put(mut v, "name", 4.0, r.icon + 11.0) { mut v =>
+                    let ink = centered(mut v, PT_NOTE, if on { ui.FACE_BOLD } else { ui.FACE_SEMIBOLD }, if on { t.text } else { bloody.theme.mix(t.text, t.dim, 110) })
+                    v.text_box("t", fit(a.name, (r.w - 14.0) * if two && a.name.contains(" ") { 1.8 } else { 1.0 }, PT_NOTE), .Fixed(r.w - 8.0), .Hug, ink)
+                }
+                hit(mut v, a.name, .App(.Touch(i)))
+            }
+        }
+    }
+    if s.m.keys is .Some(_) { return }
+    corners(s, t, bloody.shell.icons.SEARCH, "Search", .App(.Find), .App(.Options), mut v)
+    footing(s, t, if x.picking { "Which one goes home?" } else if s.m.low() { "${x.sel + 1} of $n" } else { x.all[x.list[x.sel]].name.clone() }, x.top > 0, end < n, mut v)
+}
+
+/// An app on the home screen: a tile like the others, with its icon and its name.
+pub fn app_tile(s: App, t: bloody.theme.Theme, id: str, w: f32, h: f32, on: bool, kick: f32, cell: f32, mut v: ui.View<bloody.model.Msg>) {
+    let a = bloody.apps.find(s.m, id)
+    let side = less(w, h)
+    let pop = v.style(ui.Style { scale: if on { 1.05 } else { 1.0 }, transition: .Curve(GROW), animate: true })
+    let tapped = v.style(ui.Style { scale: 1.0 + kick * 0.09 })
+    v.stack("tile", ui.Box { w: .Fixed(w), h: .Fixed(h), style: pop }) { mut v => v.stack("tapped", ui.Box { w: .Fixed(w), h: .Fixed(h), style: tapped }) { mut v =>
+        raised(mut v, t, "card", ui.Box { w: .Fixed(w), h: .Fixed(h) }, bend(t, cell), .Stack) { mut v =>
+            // A name on a small tile would be too small to read.
+            let pt = less(more(side * 0.115, 12.0), 18.0)
+            let named = side >= 76.0
+            let size = if named { less(side * 0.62, side - pt * 1.4 - 16.0) } else { side * 0.8 }
+            v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: side * 0.05 }) { mut v =>
+                v.stack("icon", ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v => app_icon(s, t, a, size, mut v) }
+                if named {
+                    let ink = centered(mut v, pt, ui.FACE_BOLD, if a is .Some(_) { t.text } else { t.dim })
+                    v.text_box("n", fit(bloody.apps.name_of(s.m, id), w - 12.0, pt), .Fixed(w), .Hug, ink)
+                }
+            }
+        }
+    } }
+}
+
+// The large screen
+
+/// The backdrop for an app, which stays while one follows another.
+priv fn app_scene(s: App, x: bloody.beside.Side, fresh: bool, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    shaded(mut v, "shade", w, h, 0.0, rgb(t.back), rgb(t.back2))
+    puddles(s, t, APPS_ICON, APPS_COLOR, fresh, w, h, mut v)
+}
+
+/// Its icon, large, over a card with its name.
+priv fn app_words(s: App, x: bloody.beside.Side, w: f32, h: f32, mut v: ui.View<bloody.model.Msg>) {
+    let t = x.theme.clone()
+    let size: f32 = 200.0
+    let enter = v.style(ui.Style { fade_enter: true, enter_dy: 24.0 })
+    put(mut v, "icon", (w - size) / 2.0, 70.0 + sway(s, 4000, 0, 5.0)) { mut v =>
+        if x.photo.is_empty() { popped(mut v, 0.0, sway(s, 5800, 900, 4.5), size) { mut v => print_soft(s, mut v, "p", cut_in(APPS_ICON, APPS_COLOR), size) }; return }
+        v.stack("i${x.photo}", ui.Box { w: .Fixed(size), h: .Fixed(size), style: enter }) { mut v =>
+            let plate = v.style(ui.Style { bg: .Some(rgb(if t.dark { t.panel } else { 0xFFFFFF })), radius: bend(t, size), shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.35 })
+            v.stack("plate", ui.Box { w: .Fixed(size), h: .Fixed(size), style: plate }) { mut v =>
+                put(mut v, "in", 6.0, 6.0) { mut v =>
+                    let clip = v.style(ui.Style { radius: more(bend(t, size) - 6.0, 2.0), clip_children: true })
+                    v.stack("clip", ui.Box { w: .Fixed(size - 12.0), h: .Fixed(size - 12.0), style: clip }) { mut v => if s.find_art(x.photo) is .Some(i) { fill(mut v, "p", s.art[i], size - 12.0, size - 12.0, 1.0, true) } }
+                }
+            }
+            if x.favourite { put(mut v, "pin", size - 48.0, -18.0) { mut v => popped(mut v, 0.0, sway(s, 2600, 0, 6.0), 66.0) { mut v => print_soft(s, mut v, "p", PIN_ON, 66.0) } } }
+        }
+    }
+    let line = if x.caption.is_empty() { x.note.clone() } else if x.note.is_empty() { x.caption.clone() } else { "${x.note}  ·  ${x.caption}" }
+    let wide = v.spring("label w", less(more(more(reach(x.title, 24.0), reach(line, 15.0)) + 60.0, 280.0), w - 220.0), GLIDE)
+    let top_ = h - 160.0
+    put(mut v, "label", (w - wide) / 2.0, top_) { mut v =>
+        raised(mut v, t, "card", ui.Box { w: .Fixed(wide), h: .Fixed(if line.is_empty() { 60.0 } else { 86.0 }), align: .Center, justify: .Center, gap: 1.0 }, R_LARGE, .Col) { mut v =>
+            let big = centered(mut v, 24.0, ui.FACE_BOLD, t.text)
+            v.text_box("t", fit(x.title, wide - 30.0, 24.0), .Fixed(wide), .Hug, big)
+            v.describe_heading()
+            if !line.is_empty() {
+                let small = centered(mut v, 15.0, ui.FACE_SEMIBOLD, t.dim)
+                v.text_box("n", fit(line, wide - 30.0, 15.0), .Fixed(wide), .Hug, small)
+            }
+        }
+    }
+    if !x.mood.is_empty() { put(mut v, "who", (w + wide) / 2.0 - 62.0, top_ - 81.0) { mut v => mascot(s, mut v, t, x.mood, 92.0, (-0.8, -0.8)) } }
+}
+
+// What all this needs printed
+
+/// Every size on the library's screen is asked for at once, so that an icon doesn't come twice.
+const APP_PX: u64 = 256
+
+priv fn drawer_prints(s: App, t: bloody.theme.Theme, mut out: Vec<(str, u64)>) {
+    let x = s.m.apps
+    for i in [bloody.shell.icons.SEARCH, bloody.shell.icons.OPTIONS] { out.push((cut_out(i, t), 84)) }
+    if !s.m.saved.pinned_apps.is_empty() { out.push((PIN_ON, 128)) }
+    if x.list.is_empty() {
+        out.push((body_of(t), 420))
+        for k in ["school_backpack:-8", "pixels_tilted_nap:-8", "snail:8"] { out.push(("s:$k", 200)) }
+    }
+    // A line more than is on screen, so that scrolling finds it ready.
+    let from = x.top * bloody.apps.ACROSS
+    for i in from..std.num.min<u64>(from + bloody.apps.ACROSS * (bloody.apps.room(s.m).rows + 1), x.list.len()) { out.push((bloody.apps.picture(x.all[x.list[i]]), APP_PX)) }
+}
+
+/// For an app on the home screen.
+priv fn app_tile_prints(s: App, id: str, mut out: Vec<(str, u64)>) { if bloody.apps.find(s.m, id) is .Some(a) { out.push((bloody.apps.picture(a), APP_PX)) } }
+
+priv fn app_side_prints(x: bloody.beside.Side, mut out: Vec<(str, u64)>) {
+    let t = x.theme.clone()
+    scene_prints(mut out, APPS_ICON, APPS_COLOR, t)
+    if !x.mood.is_empty() { out.push((body_of(t), 420)) }
+    if x.favourite { out.push((PIN_ON, 160)) }
+    if x.photo.is_empty() { out.push((cut_in(APPS_ICON, APPS_COLOR), 512)) } else { out.push((x.photo.clone(), 512)) }
+}

@@ -3,7 +3,6 @@ package dev.bloodycocoon;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityOptions;
-import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -25,7 +24,6 @@ import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
-import android.text.InputType;
 import android.util.DisplayMetrics;
 import android.view.Display;
 import android.view.GestureDetector;
@@ -34,8 +32,6 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
-import android.view.inputmethod.EditorInfo;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -58,8 +54,8 @@ public final class MainActivity extends Activity {
     static { System.loadLibrary("bloody"); }
 
     private static final int BUTTON = 1, STATUS = 2, PICTURE = 3, TYPED = 4, APPS = 5, BACK_AGAIN = 6, FAILED = 7,
-            SWIPE = 8, HOLD = 9, COVER = 10, TOLD = 11, START = 12, PLATFORMS = 13, DRIFT = 14, PICKED = 15, WIDGETS = 16, WIDGET = 17,
-            SAID = 19, REST = 20, DIALS = 21, TUNE = 22, SHELVES = 23, NEWS = 24;
+            SWIPE = 8, HOLD = 9, TOLD = 11, START = 12, PLATFORMS = 13, DRIFT = 14, PICKED = 15, WIDGETS = 16, WIDGET = 17,
+            SAID = 19, REST = 20, DIALS = 21, TUNE = 22, SHELVES = 23, NEWS = 24, LOOK = 26, CLUB = 27, PRIZES = 28, FRIENDS = 29, DRAWER = 30;
     static final int FULL = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
             | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
@@ -84,6 +80,11 @@ public final class MainActivity extends Activity {
     private Sounds sounds;
     private Dials dials;
     private Tunes tunes;
+    Clubs clubs;
+    Trophies trophies;
+    Friends friends;
+    private Apps drawer;
+    private Lookup lookup;
     private long screenOff, away;
     /** Where the library was, for when its view has to be made again. */
     private volatile String place = "";
@@ -109,6 +110,14 @@ public final class MainActivity extends Activity {
         screenOff = 0;
     }
 
+    private boolean online;
+    /** Says so at once when the connection comes or goes. */
+    private final ConnectivityManager.NetworkCallback wires = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(android.net.Network n) { turn(true); }
+        @Override public void onLost(android.net.Network n) { turn(false); }
+        private void turn(boolean to) { if (online != to) { online = to; status(STATUS); } }
+    };
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         // Android starts a second copy when an app that is already open becomes home. Two would overwrite each other's settings.
@@ -121,16 +130,16 @@ public final class MainActivity extends Activity {
         tunes = new Tunes(this);
         Press.open(getAssets());
         Shop.open(getCacheDir());
+        Keys.open(this);
+        previews.execute(() -> Ask.open(getCacheDir()));
+        clubs = new Clubs(this);
+        trophies = new Trophies(this);
+        friends = new Friends(this);
+        lookup = new Lookup(this);
+        drawer = new Apps(this);
         touch = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
-                if (from != null && Math.abs(to.getX() - from.getX()) > 80 && Math.abs(vx) > Math.abs(vy) * 1.5f) {
-                    post(SWIPE, put(new JSONObject(), "by", vx < 0 ? "1" : "-1"));
-                } else if (from != null && Math.abs(to.getY() - from.getY()) > 80 && Math.abs(vy) > Math.abs(vx) * 1.5f) {
-                    post(SWIPE, put(put(new JSONObject(), "by", vy < 0 ? "1" : "-1"), "way", "up"));
-                }
-                return false;
-            }
             @Override public void onLongPress(MotionEvent e) {
+                swipe = false;
                 widgets.release();
                 float scale = view.getResources().getDisplayMetrics().density;
                 post(HOLD, put(put(new JSONObject(), "x", (int) (e.getX() / scale)), "y", (int) (e.getY() / scale)));
@@ -142,6 +151,8 @@ public final class MainActivity extends Activity {
         filter.addAction(Intent.ACTION_POWER_CONNECTED);
         filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
         registerReceiver(watch, filter);
+        online = getSystemService(ConnectivityManager.class).getActiveNetwork() != null;
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(wires, main);
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, this::back);
         }
@@ -190,7 +201,12 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private long swapped;
+
     private void swap() {
+        // Both screens start over, so they get the time for it.
+        if (SystemClock.uptimeMillis() - swapped < 900) return;
+        swapped = SystemClock.uptimeMillis();
         getPreferences(0).edit().putBoolean("swapped", !getPreferences(0).getBoolean("swapped", false)).apply();
         seat();
     }
@@ -213,8 +229,11 @@ public final class MainActivity extends Activity {
 
     private void attached(BloodView made) {
         busy = false;
+        grip = -1;
         view = made;
         status(START);
+        clubs.tell();
+        drawer.tell();
         List<Object[]> late;
         synchronized (waiting) { late = new ArrayList<>(waiting); waiting.clear(); }
         for (Object[] x : late) send((Integer) x[0], (byte[]) x[1]);
@@ -246,7 +265,10 @@ public final class MainActivity extends Activity {
         Display other = otherDisplay();
         Beside there = Beside.current.get();
         if (there != null && !there.isFinishing()) {
-            if (other != null && there.getDisplay() != null && there.getDisplay().getDisplayId() == other.getDisplayId()) return;
+            if (other != null && there.getDisplay() != null && there.getDisplay().getDisplayId() == other.getDisplayId()) {
+                // When it is under an app that the person opened there, it stays there until they press Home.
+                return;
+            }
             there.finish();
         }
         if (other == null) return;
@@ -269,6 +291,12 @@ public final class MainActivity extends Activity {
         if (!lower || !showing || Beside.current.get() != null) return;
         lower = false;
         fill();
+    }
+
+    /** {@link Beside} is up. When it took so long that the library stopped waiting and came here, the library goes to its own screen after all. */
+    void arrived() {
+        main.removeCallbacks(alone);
+        if (showing && playing == NOWHERE && belongsLower() != lower) seat();
     }
 
     /** The other screen is showing {@link Beside} again, so a game there has ended. */
@@ -308,7 +336,7 @@ public final class MainActivity extends Activity {
     /** Whether the library has a use for this key. */
     boolean takes(KeyEvent e) {
         int key = e.getKeyCode();
-        return playing == NOWHERE && (button(key) >= 0 || key == KeyEvent.KEYCODE_BUTTON_L2 || key == KeyEvent.KEYCODE_BUTTON_R2);
+        return playing == NOWHERE && button(key) >= 0;
     }
 
     /** Back to the library while a game may still be running. */
@@ -317,10 +345,16 @@ public final class MainActivity extends Activity {
         toFront();
     }
 
+    /** Somebody can see the library, in this window or in {@link Beside} while an app is over this one. */
+    private boolean live() {
+        Beside there = Beside.current.get();
+        return showing || playing == NOWHERE && lower && there != null && there.shown;
+    }
+
     /** Tells both screens whether anybody can see them, which is when things move by themselves. Says so again now and then, for a view that is new. */
-    private void drift() {
+    void drift() {
         main.removeCallbacks(drift);
-        boolean on = moving && showing;
+        boolean on = moving && live();
         int code = on ? DRIFT : REST;
         send(code, null);
         Glance there = Glance.current.get();
@@ -343,11 +377,13 @@ public final class MainActivity extends Activity {
         sounds.heard(true);
         widgets.start();
         tunes.start();
+        friends.seen(true);
     }
 
     @Override protected void onStop() {
         widgets.stop();
         tunes.stop();
+        friends.seen(false);
         // Leaving for something other than a game, or for sleep, gives the other screen back.
         Beside there = Beside.current.get();
         if (there != null && playing == NOWHERE && !asking && getSystemService(PowerManager.class).isInteractive()) there.finish();
@@ -359,6 +395,9 @@ public final class MainActivity extends Activity {
         showing = false;
         drift();
         stick(-1);
+        trigger(-1, false);
+        held = -1;
+        main.removeCallbacks(grab);
         super.onPause();
     }
 
@@ -369,11 +408,17 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         unregisterReceiver(watch);
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wires);
         getSystemService(DisplayManager.class).unregisterDisplayListener(displays);
         main.removeCallbacksAndMessages(null);
         sounds.close();
         dials.watch(false);
         Shop.stop();
+        clubs.close();
+        trophies.close();
+        friends.close();
+        lookup.close();
+        drawer.close();
         previews.shutdownNow();
         if (current.get() == this && Beside.current.get() != null) Beside.current.get().finish();
         pictures.shutdownNow();
@@ -410,7 +455,7 @@ public final class MainActivity extends Activity {
 
     /** Back, on either screen. */
     void back() {
-        if (busy) press(5); else if (!isHome()) moveTaskToBack(true);
+        if (busy) press(16); else if (!isHome()) moveTaskToBack(true);
     }
 
     @Override public void onWindowFocusChanged(boolean focused) {
@@ -426,14 +471,20 @@ public final class MainActivity extends Activity {
             case KeyEvent.KEYCODE_DPAD_DOWN: return 1;
             case KeyEvent.KEYCODE_DPAD_LEFT: return 2;
             case KeyEvent.KEYCODE_DPAD_RIGHT: return 3;
-            case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_BUTTON_A: case KeyEvent.KEYCODE_ENTER: return 4;
-            case KeyEvent.KEYCODE_BUTTON_B: case KeyEvent.KEYCODE_ESCAPE: return 5;
+            case KeyEvent.KEYCODE_BUTTON_A: return 4;
+            case KeyEvent.KEYCODE_BUTTON_B: return 5;
+            // These mean the same however A and B lie.
+            case KeyEvent.KEYCODE_ESCAPE: return 16;
+            case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER: return 17;
             case KeyEvent.KEYCODE_BUTTON_START: case KeyEvent.KEYCODE_MENU: return 6;
             case KeyEvent.KEYCODE_BUTTON_Y: case KeyEvent.KEYCODE_Y: return 7;
             case KeyEvent.KEYCODE_BUTTON_X: case KeyEvent.KEYCODE_X: return 8;
             case KeyEvent.KEYCODE_BUTTON_L1: case KeyEvent.KEYCODE_PAGE_UP: return 9;
             case KeyEvent.KEYCODE_BUTTON_R1: case KeyEvent.KEYCODE_PAGE_DOWN: return 10;
             case KeyEvent.KEYCODE_BUTTON_SELECT: case KeyEvent.KEYCODE_SEARCH: return 11;
+            case KeyEvent.KEYCODE_BUTTON_L2: return 12;
+            case KeyEvent.KEYCODE_BUTTON_R2: return 13;
+            case KeyEvent.KEYCODE_BUTTON_THUMBL: return 14;
             default: return -1;
         }
     }
@@ -451,12 +502,31 @@ public final class MainActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         int key = e.getKeyCode();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
-        if (key == KeyEvent.KEYCODE_BUTTON_L2 || key == KeyEvent.KEYCODE_BUTTON_R2) {
-            if (down && e.getRepeatCount() == 0) post(SWIPE, put(new JSONObject(), "by", key == KeyEvent.KEYCODE_BUTTON_L2 ? "-1" : "1"));
-            return true;
-        }
         int b = button(key);
         if (b < 0) return super.dispatchKeyEvent(e);
+        if (b == 12 || b == 13) {
+            // The same pull may come as an axis too. The key wins from then on.
+            boolean twice = trigger == b;
+            triggerKeys = true;
+            // Letting go of one leaves the other going.
+            if (down || twice) trigger(down ? b : -1, twice);
+            return true;
+        }
+        if (b == 4 || b == 5) {
+            if (down && e.getRepeatCount() == 0 && b == grip) {
+                held = b;
+                main.postDelayed(grab, 420);
+                return true;
+            }
+            if (held == b) {
+                if (!down) {
+                    held = -1;
+                    main.removeCallbacks(grab);
+                    if (!e.isCanceled()) press(b);
+                }
+                return true;
+            }
+        }
         if (b < 4) {
             // A pad may report one press both as a key and as a hat. The key wins.
             boolean twice = down && e.getRepeatCount() == 0 && stick == b && SystemClock.uptimeMillis() - stickAt < 60;
@@ -468,6 +538,34 @@ public final class MainActivity extends Activity {
         }
         if (down && (e.getRepeatCount() == 0 || b < 4)) press(b);
         return true;
+    }
+
+    /** The button that does something else when it is held, or -1. Then it counts when it is let go of. */
+    private volatile int grip = -1;
+    /** That button, while it is down and hasn't been held for long enough yet. */
+    private int held = -1;
+    private final Runnable grab = () -> { held = -1; if (live()) press(15); };
+
+    /** The trigger that is pulled, or -1. */
+    private int trigger = -1;
+    /** The triggers of this pad come as keys, so their axes say nothing new. */
+    private boolean triggerKeys;
+    private final Runnable pull = this::pull;
+
+    /** Pulls a trigger, which goes on for as long as it is held. -1 lets go. `quiet` when it did its first page already. */
+    private void trigger(int way, boolean quiet) {
+        if (way == trigger) return;
+        main.removeCallbacks(pull);
+        trigger = way;
+        if (way < 0) return;
+        if (!quiet) press(way);
+        main.postDelayed(pull, 420);
+    }
+
+    private void pull() {
+        if (trigger < 0 || !live()) return;
+        press(trigger);
+        main.postDelayed(pull, 170);
     }
 
     private void press(int b) { send(BUTTON, new byte[] { (byte) b }); }
@@ -483,7 +581,7 @@ public final class MainActivity extends Activity {
     }
 
     private void again() {
-        if (stick < 0 || !showing) return;
+        if (stick < 0 || !live()) return;
         press(stick);
         main.postDelayed(again, 80);
     }
@@ -492,6 +590,12 @@ public final class MainActivity extends Activity {
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         if ((e.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK || e.getAction() != MotionEvent.ACTION_MOVE) {
             return super.dispatchGenericMotionEvent(e);
+        }
+        if (!triggerKeys) {
+            float left = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER), e.getAxisValue(MotionEvent.AXIS_BRAKE));
+            float right = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
+            float most = trigger < 0 ? 0.5f : 0.3f;
+            trigger(left > most && left >= right ? 12 : right > most ? 13 : -1, false);
         }
         float x = e.getAxisValue(MotionEvent.AXIS_HAT_X) + e.getAxisValue(MotionEvent.AXIS_X);
         float y = e.getAxisValue(MotionEvent.AXIS_HAT_Y) + e.getAxisValue(MotionEvent.AXIS_Y);
@@ -511,7 +615,24 @@ public final class MainActivity extends Activity {
 
     /** A touch on the library, in whichever window it is. */
     void touched(MotionEvent e) {
-        if (view != null) touch.onTouchEvent(e);
+        if (view == null) return;
+        touch.onTouchEvent(e);
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: swipe = true; fromX = e.getX(); fromY = e.getY(); break;
+            case MotionEvent.ACTION_POINTER_DOWN: case MotionEvent.ACTION_CANCEL: swipe = false; break;
+            case MotionEvent.ACTION_UP: if (swipe) swiped(e.getX() - fromX, e.getY() - fromY); break;
+        }
+    }
+
+    /** This touch may become a swipe. A second finger or a long press makes it something else. */
+    private boolean swipe;
+    private float fromX, fromY;
+
+    /** How far counts, not how fast, so a slow drag turns the page too. */
+    private void swiped(float x, float y) {
+        float far = 40 * view.getResources().getDisplayMetrics().density;
+        if (Math.abs(x) > far && Math.abs(x) > Math.abs(y) * 1.5f) post(SWIPE, put(new JSONObject(), "by", x < 0 ? "1" : "-1"));
+        else if (Math.abs(y) > far && Math.abs(y) > Math.abs(x) * 1.5f) post(SWIPE, put(put(new JSONObject(), "by", y < 0 ? "1" : "-1"), "way", "up"));
     }
 
     // To Blood
@@ -562,7 +683,7 @@ public final class MainActivity extends Activity {
         put(o, "half", !android.text.format.DateFormat.is24HourFormat(this));
         char[] order = android.text.format.DateFormat.getDateFormatOrder(this);
         put(o, "month_first", order[0] == 'M');
-        put(o, "online", getSystemService(ConnectivityManager.class).getActiveNetwork() != null);
+        put(o, "online", online);
         put(o, "drives", drives());
         put(o, "night", (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES);
         if (code != STATUS) put(o, "away", away / 1000);
@@ -606,7 +727,7 @@ public final class MainActivity extends Activity {
         try {
             JSONObject c = new JSONObject(new String(data, StandardCharsets.UTF_8));
             switch (c.getString("do")) {
-                case "picture": (c.optString("path").startsWith("shop:") ? a.previews : a.pictures).execute(() -> a.picture(c.optString("path"), c.optInt("size", 256), c.optBoolean("second"))); break;
+                case "picture": (c.optString("path").matches("(?s)(shop|u):.*") ? a.previews : a.pictures).execute(() -> a.picture(c.optString("path"), c.optInt("size", 256), c.optBoolean("second"))); break;
                 case "side": {
                     Glance.latest = data;
                     Glance there = Glance.current.get();
@@ -634,11 +755,22 @@ public final class MainActivity extends Activity {
                 case "copy": a.pictures.execute(() -> a.copy(c)); break;
                 case "scanned": android.media.MediaScannerConnection.scanFile(a, new String[] { c.optString("path") }, null, null); break;
                 case "sound": a.sounds.play(c.optString("name")); break;
-                case "tune": a.pictures.execute(() -> a.sounds.wear(c.optString("sounds"), c.optString("music"))); break;
-                case "place": a.place = c.optString("at"); a.busy = c.optBoolean("busy"); break;
+                case "tune": a.pictures.execute(() -> a.sounds.wear(c.optString("sounds"), c.optString("music"), c.optInt("loud", 10), c.optInt("tunes", 4), c.optBoolean("buzz"))); break;
+                case "place": a.place = c.optString("at"); a.busy = c.optBoolean("busy"); a.grip = c.optInt("grip", -1); break;
                 case "swap": a.runOnUiThread(a::swap); break;
                 case "apps": a.pictures.execute(() -> a.apps(c.optJSONArray("list"))); break;
-                case "covers": a.network.execute(() -> Net.covers(a, c.optJSONArray("list"))); break;
+                case "lookup": a.lookup.add(c.optJSONArray("list"), c.optBoolean("first")); break;
+                case "lookup stop": a.lookup.stop(); break;
+                case "lookup choices": a.lookup.choices(c.optString("kind"), c.optJSONObject("job")); break;
+                case "lookup take": a.lookup.take(c.optString("kind"), c.optString("url"), c.optJSONObject("job")); break;
+                case "browse": a.browse(c.optString("url")); break;
+                case "club": a.clubs.act(c); break;
+                case "prizes": a.trophies.want(c.optJSONObject("job")); break;
+                case "prizes forget": a.trophies.forget(c.optString("key")); break;
+                case "prizes cousins": a.trophies.cousins(c.optJSONObject("job"), c.optString("title")); break;
+                case "prizes page": a.trophies.page(c.optJSONObject("job")); break;
+                case "friends": a.friends.look(c.optString("on").equals("true")); break;
+                case "app": a.drawer.act(c); break;
                 case "update": a.network.execute(() -> Net.update(a)); break;
                 case "launch": a.runOnUiThread(() -> a.launch(c)); break;
                 case "ask": a.runOnUiThread(() -> a.ask(c)); break;
@@ -668,15 +800,40 @@ public final class MainActivity extends Activity {
     void dials(JSONObject o) { post(DIALS, o); }
     void tune(JSONObject o) { post(TUNE, o); }
     void shelves(JSONObject o) { post(SHELVES, o); }
+    void looked(JSONObject o) { post(LOOK, o); }
+    void cards(JSONObject o) { post(CLUB, o); }
+    void trophies(JSONObject o) { post(PRIZES, o); }
+    void friends(JSONObject o) { post(FRIENDS, o); }
+    void drawer(JSONObject o) { post(DRAWER, o); }
 
     void news(String id, String state, int part, String what, long size) {
         post(NEWS, put(put(put(put(put(put(new JSONObject(), "id", id), "state", state), "part", part), "what", what), "why", what), "size", size));
     }
 
+    /** Opens a page in whatever browser there is. */
+    void browse(String url) {
+        if (!url.startsWith("https://")) return;
+        runOnUiThread(() -> {
+            try { away(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)); }
+            catch (android.content.ActivityNotFoundException e) { tell(TOLD, "This device has no browser"); }
+        });
+    }
+
+    /** Android shows its keyboard on the main screen, so the buttons have to go there too. */
+    void front() { if (lower) toFront(); }
+
     /** Opens an Android screen that comes back here. */
     void away(Intent i) {
         asking = true;
         startActivityForResult(i, 0);
+    }
+
+    /** Opens another app. The library stays where it is when that is the other screen. */
+    void visit(Intent i, boolean other) {
+        Display to = other != lower ? otherDisplay() : null;
+        startActivity(i, to == null ? here() == null ? null : ActivityOptions.makeBasic().setLaunchDisplayId(here().getDisplayId()).toBundle()
+                : ActivityOptions.makeBasic().setLaunchDisplayId(to.getDisplayId()).toBundle());
+        if (to == null) asking = true;
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] what, int[] answers) {
@@ -701,7 +858,6 @@ public final class MainActivity extends Activity {
         } catch (java.io.IOException e) { tell(TOLD, "Couldn't copy the recording"); }
     }
 
-    void cover(String key, String path) { post(COVER, put(put(new JSONObject(), "key", key), "path", path)); }
     void told(String text) { tell(TOLD, text); }
     void newPlatforms() { send(PLATFORMS, null); tell(TOLD, "Platforms updated"); }
 
@@ -787,22 +943,8 @@ public final class MainActivity extends Activity {
     }
 
     private void ask(JSONObject c) {
-        // Android shows the keyboard on the main screen, so the buttons have to go there too.
-        if (lower) toFront();
-        EditText field = new EditText(this);
-        field.setInputType(InputType.TYPE_CLASS_TEXT);
-        field.setSingleLine();
-        field.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN);
-        field.setText(c.optString("value"));
-        field.selectAll();
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(c.optString("title")).setView(field)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("OK", (d, w) -> post(TYPED, put(put(new JSONObject(), "tag", c.optString("tag")), "value", field.getText().toString())))
-                .create();
-        field.setOnEditorActionListener((v, id, e) -> { dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); return true; });
-        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
-        dialog.show();
-        field.requestFocus();
+        front();
+        Slip.ask(this, c, c.optString("value"), "Done", false, false, value -> post(TYPED, put(put(new JSONObject(), "tag", c.optString("tag")), "value", value)));
     }
 
     // Playing

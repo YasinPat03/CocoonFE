@@ -24,7 +24,6 @@ const BACK_AGAIN: i32 = 6
 const FAILED: i32 = 7
 const SWIPE: i32 = 8
 const HOLD: i32 = 9
-const COVER: i32 = 10
 const TOLD: i32 = 11
 const START: i32 = 12
 const PLATFORMS: i32 = 13
@@ -40,6 +39,11 @@ const TUNE: i32 = 22
 const SHELVES: i32 = 23
 const NEWS: i32 = 24
 const FILM: i32 = 25
+const LOOK: i32 = 26
+const CLUB: i32 = 27
+const PRIZES: i32 = 28
+const FRIENDS: i32 = 29
+const DRAWER: i32 = 30
 
 
 /// Pictures kept on the GPU. The host holds 16 MiB in all.
@@ -69,6 +73,8 @@ struct Live {
     place: str = ""
     /// The video the Activity was last told to play, and where.
     reel: str = ""
+    /// The picture that was last thrown away because the file holds another one now.
+    old: str = ""
     /// What the second screen was last sent, or the path of the description it has.
     shown: std.bytes.Bytes = std.bytes.Bytes.new()
     described: str = ""
@@ -127,12 +133,13 @@ pub fn event(handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, sti
             live.frame += 1
             if live.app.m.fresh && live.app.m.ready { live.app.m.newcomers() }
             // Time stands still while nobody can see this, so that nothing jumps when it is back.
-            if live.app.awake && now_ns > live.then { live.app.ms += std.num.min<u64>((now_ns - live.then) / 1000000, 100) }
+            let past = if live.app.awake && now_ns > live.then { std.num.min<u64>((now_ns - live.then) / 1000000, 100) } else { 0 }
+            live.app.ms += past
             // The rest of a millisecond counts towards the next frame.
             live.then = now_ns - if live.app.awake && now_ns > live.then { (now_ns - live.then) % 1000000 } else { 0 }
             live.describe()
             live.film()
-            if live.app.awake && (if live.app.second { live.app.side.spins } else { live.app.m.quick.tune.playing }) { live.app.turn = (live.app.turn + 1.9) % 360.0 }
+            if live.app.awake && (if live.app.second { live.app.side.spins } else { live.app.m.quick.tune.playing }) { live.app.turn = (live.app.turn + past.to_f32() * 0.114) % 360.0 }
             live.pictures(handle)
             live.surface.frame(live.app, handle)
             // What was drawn small or turned away for its entrance now comes in. And there is always something moving.
@@ -165,6 +172,9 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
                 l.app.m.games = bloody.library.scan(l.app.m.saved.root, l.app.m.platforms)
                 l.app.m.scanned = true
                 l.asked.clear()
+                // Menus about a game know it by its number, and that may be another game now.
+                l.app.m.menus.retain { x => x.page is .Some(_) }
+                l.app.m.shuffle()
                 l.app.m.refresh()
                 l.app.m.resumed()
                 l.app.m.fresh = true
@@ -219,9 +229,24 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
             .Themes => {
                 l.themes()
                 let rows: Vec<bloody.model.Row> = [bloody.model.Row { label: "Match the device", note: "", act: .Theme("") }]
-                for t in l.app.m.themes { rows.push(bloody.model.Row { label: t.name.clone(), note: "", act: .Theme(t.key()) }) }
+                let at: u64 = 0
+                for t in l.app.m.themes { if t.key() == l.app.m.saved.theme { at = rows.len() }; rows.push(bloody.model.Row { label: t.name.clone(), note: "", act: .Theme(t.key()) }) }
                 l.app.m.show_menu("Theme", move rows)
+                l.app.m.menus[l.app.m.menus.len() - 1].at = at
             }
+            .Survey => { let slips = bloody.lookup.survey(l.app.m.saved.root, l.app.m.games, l.app.m.platforms); bloody.lookup.surveyed(mut l.app.m, move slips) }
+            .Art(game) => if game < l.app.m.games.len() { l.app.m.games[game].art = bloody.library.art_of(l.app.m.games[game], l.app.m.platforms) }
+            .Backup => {
+                l.app.m.toast = if l.back_up(bloody.store.stamp(l.app.m.now, l.app.m.tz)) is .Some(name) { "Backed up as $name" } else { "Couldn't write the backup" }
+            }
+            .Backups => {
+                let names: Vec<str> = []
+                for e in std.sys.Fs.list(BACKUPS) catch { _ => [] } { if e.name.ends_with(".json") { names.push(std.text.show(e.name[..e.name.len() - 5])) } }
+                if names.is_empty() { l.app.m.toast = "There are no backups yet"; continue }
+                names.sort_by { a, b => b.cmp(a) }
+                l.app.m.show_menu("Backups", [bloody.model.Row { label: x.clone(), note: "", act: .SureRestore(x.clone()) } for x in names])
+            }
+            .Restore(name) => l.restore(name)
             .Catalogue => l.app.m.platforms = bloody.catalogue.read(read("${l.home}/catalogue.json"))
         }
     }
@@ -229,6 +254,7 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
         l.app.m.dirty = false
         std.sys.Fs.write_atomic("${l.home}/saved.json", l.app.m.saved.write()) catch { _ => l.app.m.toast = "Couldn't save your settings" }
     }
+    bloody.prizes.follow(mut l.app.m)
     let m = l.app.m
     let here = m.whereabouts()
     if here != l.here { l.here = here; l.app.nudge() }
@@ -240,10 +266,11 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
         send(.Map([pair("do", .Text("motion")), pair("on", .Bool(moving))]))
     }
     let look = m.look()
-    let tune = "${look.sounds}\n${if m.saved.music && !m.away && m.saved.running is .None { look.music } else { "" }}"
+    let loud = if m.saved.mute { 0 } else { m.saved.loud }
+    let tune = "$loud ${m.saved.tunes} ${m.saved.buzz} ${look.sounds}\n${if m.saved.music && !m.away && m.saved.running is .None { look.music } else { "" }}"
     if m.ready && tune != l.tune {
         l.tune = tune
-        send(.Map([pair("do", .Text("tune")), pair("sounds", .Text(look.sounds.clone())), pair("music", .Text(if m.saved.music && !m.away && m.saved.running is .None { look.music.clone() } else { "" }))]))
+        send(.Map([pair("do", .Text("tune")), pair("sounds", .Text(look.sounds.clone())), pair("loud", .Int("$loud")), pair("tunes", .Int("${m.saved.tunes}")), pair("buzz", .Bool(m.saved.buzz)), pair("music", .Text(if m.saved.music && !m.away && m.saved.running is .None { look.music.clone() } else { "" }))]))
     }
     let spots: Vec<cocoon.node.Node> = []
     let placed = ""
@@ -265,13 +292,16 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
             l.shown = move out
         }
     }
-    if m.ready && m.scanned {
-        let at = m.place_of()
+    if m.ready {
+        // Before the games are found, where the library was is still what Android was told last.
+        let at = if m.scanned { m.place_of() } else { m.resume.clone() }
         let busy = m.busy()
-        let line = "$busy $at"
+        // The button that does something else when it is held.
+        let grip = if !m.grips() { "-1" } else if m.saved.flip { "5" } else { "4" }
+        let line = "$busy $grip $at"
         if line != l.place {
             l.place = line
-            send(.Map([pair("do", .Text("place")), pair("at", .Text(at)), pair("busy", .Bool(busy))]))
+            send(.Map([pair("do", .Text("place")), pair("at", .Text(at)), pair("busy", .Bool(busy)), pair("grip", .Int(grip))]))
         }
     }
     if !l.app.m.cue.is_empty() {
@@ -280,6 +310,34 @@ priv fn Live.settle(mut l: Live) needs { Java, std.sys.Fs } {
     }
     for c in l.app.m.out { send(c) }
     l.app.m.out.clear()
+}
+
+const BACKUPS: str = "/storage/emulated/0/BloodyCocoon/backups"
+
+/// Writes everything the app remembers to a file that outlives it, and says what it ended up being called.
+priv fn Live.back_up(l: Live, want: str) -> Option<str> needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(BACKUPS) catch { _ => return .None }
+    // Never over another one.
+    let name = want.clone()
+    let n: u64 = 2
+    while is_there("$BACKUPS/$name.json") { name = "$want ($n)"; n += 1 }
+    std.sys.Fs.write_atomic("$BACKUPS/$name.json", l.app.m.saved.write()) catch { _ => return .None }
+    .Some(name)
+}
+
+/// Goes back to a backup. How things were until now is backed up first.
+priv fn Live.restore(mut l: Live, name: str) needs { std.sys.Fs } {
+    let .Some(s) = bloody.store.read(read("$BACKUPS/$name.json")) else { l.app.m.toast = "That backup can't be read"; return }
+    if l.back_up("${bloody.store.stamp(l.app.m.now, l.app.m.tz)} before restoring") is .None { l.app.m.toast = "Couldn't back up how it is now, so nothing changed"; return }
+    let kept: Vec<str> = []
+    for b in s.boards { for i in b.items { if i.kind is .Picture(path) && is_there(path) { kept.push(path.clone()) } } }
+    l.app.m.restored(move s, kept)
+    l.app.m.toast = "Everything is as it was on $name"
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.stat(path) catch { _ => return false }
+    true
 }
 
 const THEMES: str = "/storage/emulated/0/BloodyCocoon/themes"
@@ -335,7 +393,7 @@ priv fn Live.pictures(mut l: Live, handle: u64) needs { ui.WindowHost, Java } {
             if !x.playing { need.push(("blur:${x.art}", 14)) }
             need.push((x.art.clone(), 512))
         }
-        if !x.playing && l.app.second && x.path == l.described {
+        if !x.playing && l.app.second && x.path == l.described && !x.key.is_empty() {
             need.push((l.app.about.fanart.clone(), 1440))
             need.push((l.app.about.logo.clone(), 800))
             if x.peek > 0 && !l.app.about.fanart.is_empty() { need.push(("blur:${l.app.about.fanart}", 24)) }
@@ -401,6 +459,16 @@ priv fn Live.picture(mut l: Live, handle: u64, data: [u8]) needs { ui.WindowHost
     if id != 0 { l.app.art.push(bloody.shell.view.Art { key, id, w: w.to_f32(), h: h.to_f32(), px, used: l.frame }) }
 }
 
+/// Lets go of everything made from a file that holds another picture now. `what` is a number, a space and its path.
+priv fn Live.stale(mut l: Live, handle: u64, what: str) needs { ui.WindowHost } {
+    if what == l.old || what.is_empty() { return }
+    l.old = what.clone()
+    let path = std.text.show(what[(bloody.catalogue.seek(what, " ") ?? 0) + 1..])
+    l.asked.retain { a => !a.0.ends_with(path) }
+    let i: u64 = 0
+    while i < l.app.art.len() { if l.app.art[i].key.ends_with(path) { l.drop(handle, i) } else { i += 1 } }
+}
+
 priv fn Live.drop_oldest(mut l: Live, handle: u64) needs { ui.WindowHost } {
     let at: u64 = 0
     for i in 1..l.app.art.len() {
@@ -423,13 +491,14 @@ priv fn button(code: u8) -> Option<bloody.model.Button> {
     match code {
         0 => .Some(.Up), 1 => .Some(.Down), 2 => .Some(.Left), 3 => .Some(.Right), 4 => .Some(.Accept), 5 => .Some(.Back)
         6 => .Some(.Menu), 7 => .Some(.Mark), 8 => .Some(.Arrange), 9 => .Some(.Prev), 10 => .Some(.Next), 11 => .Some(.Info)
+        12 => .Some(.PageBack), 13 => .Some(.PageOn), 14 => .Some(.Zoom), 15 => .Some(.Grab)
         _ => .None
     }
 }
 
 /// The button in the same place on a pad with the letters the other way round.
-priv fn swapped(b: bloody.model.Button) -> bloody.model.Button {
-    match b { .Accept => .Back, .Back => .Accept, .Mark => .Arrange, .Arrange => .Mark, _ => b }
+priv fn swapped(b: bloody.model.Button, flip: bool, flop: bool) -> bloody.model.Button {
+    match b { .Accept if flip => .Back, .Back if flip => .Accept, .Mark if flop => .Arrange, .Arrange if flop => .Mark, _ => b }
 }
 
 priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.catalogue.text(n, key)) ?? 0 }
@@ -437,10 +506,11 @@ priv fn number(n: cocoon.node.Node, key: str) -> u64 { std.num.parse_u64(bloody.
 /// Handles what MainActivity posted.
 priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.WindowHost, Java, std.sys.Fs } {
     if code == BUTTON {
-        if data.len() == 1 && button(data[0]) is .Some(b) {
-            let b = if !l.app.m.saved.flip { b } else { swapped(b) }
-            l.app.m.press(b)
-        }
+        // Android's own Back is no button of the pad, and never trades places.
+        if data.len() == 1 && data[0] == 16 { if l.app.m.keys is .Some(_) { l.app.m.on(.Close) } else { l.app.m.press(.Back) } }
+        // Nor do Enter and the middle of a D-pad.
+        else if data.len() == 1 && data[0] == 17 { l.app.m.press(.Accept) }
+        else if data.len() == 1 && button(data[0]) is .Some(b) { l.app.m.press(swapped(b, l.app.m.saved.flip, l.app.m.saved.flop)) }
         return
     }
     if code == DRIFT {
@@ -462,6 +532,8 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
             l.app.was = l.app.side.clone()
             l.app.was_about = l.app.about.clone()
         }
+        l.stale(handle, x.stale)
+        if x.fresh != l.app.side.fresh { l.described = "" }
         l.app.second = true
         l.app.side = move x
         return
@@ -472,7 +544,7 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         l.app.m.tz = std.num.parse_i64(bloody.catalogue.text(n, "tz")) ?? 0
         l.app.m.battery = number(n, "battery")
         l.app.m.charging = bloody.catalogue.text(n, "charging") == "True"
-        l.app.m.online = bloody.catalogue.text(n, "online") == "True"
+        l.app.m.connected(bloody.catalogue.text(n, "online") == "True")
         l.app.m.night = bloody.catalogue.text(n, "night") == "True"
         l.app.m.other = bloody.catalogue.text(n, "other")
         l.app.m.drives = bloody.catalogue.text(n, "drives")
@@ -487,6 +559,7 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
         if playing { l.app.m.away = bloody.catalogue.text(n, "covers") != "True" }
         if code != STATUS && !playing && l.app.m.saved.running is .Some(_) {
             l.app.m.away = false
+            if l.app.m.saved.running is .Some(r) { bloody.prizes.played(mut l.app.m, r.key.clone()) }
             let short = l.app.m.saved.brief(l.app.m.now, number(n, "away"))
             l.app.m.saved.finish(l.app.m.now, number(n, "away"), l.app.m.tz)
             l.app.m.dirty = true
@@ -515,14 +588,13 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
     if code == PICKED { l.app.m.place(.Picture(bloody.catalogue.text(n, "path"))) }
     if code == WIDGETS { l.app.m.offered([(bloody.catalogue.text(x, "of"), bloody.catalogue.text(x, "name")) for x in n.items()]) }
     if code == WIDGET { l.app.m.place(.App(number(n, "id"))) }
-    if code == SWIPE && (bloody.catalogue.text(n, "way") != "up" || (l.app.m.saved.layout is .Scroll && !l.app.m.on_home())) { l.app.m.on(.Page(if bloody.catalogue.text(n, "by") == "-1" { -1 } else { 1 })) }
+    if code == SWIPE { l.app.m.swiped(bloody.catalogue.text(n, "way") == "up", if bloody.catalogue.text(n, "by") == "-1" { -1 } else { 1 }) }
     if code == HOLD { l.app.m.hold(number(n, "x").to_f32(), number(n, "y").to_f32()) }
-    if code == COVER {
-        let key = bloody.catalogue.text(n, "key")
-        for i in 0..l.app.m.games.len() {
-            if l.app.m.games[i].key == key { l.app.m.games[i].art = bloody.catalogue.text(n, "path") }
-        }
-    }
+    if code == LOOK { bloody.lookup.news(mut l.app.m, n); l.stale(handle, l.app.m.desk.stale) }
+    if code == CLUB { bloody.clubs.news(mut l.app.m, n) }
+    if code == PRIZES { bloody.prizes.news(mut l.app.m, n) }
+    if code == FRIENDS { bloody.friends.news(mut l.app.m, n) }
+    if code == DRAWER { bloody.apps.news(mut l.app.m, n) }
     if code == PLATFORMS {
         l.app.m.wants.push(.Catalogue)
         l.app.m.wants.push(.Scan)
@@ -532,7 +604,20 @@ priv fn Live.told(mut l: Live, handle: u64, code: i32, data: [u8]) needs { ui.Wi
 priv fn Live.start(mut l: Live, home: str) needs { Java, std.sys.Fs } {
     l.home = home.clone()
     l.app.m.platforms = bloody.catalogue.read(read("$home/catalogue.json"))
-    if bloody.store.read(read("$home/saved.json")) is .Some(s) { l.app.m.saved = s }
+    let was = read("$home/saved.json")
+    if bloody.store.read(was) is .Some(s) {
+        l.app.m.saved = s
+        // One that can be read is kept, for when the next one can't.
+        std.sys.Fs.write_atomic("$home/saved.last.json", was) catch { _ => {} }
+    } else {
+        // An empty one is as damaged as a garbled one. Only without either is this the first time.
+        if !was.is_empty() { std.sys.Fs.write_atomic("$home/saved.broken.json", was) catch { _ => {} } }
+        if bloody.store.read(read("$home/saved.last.json")) is .Some(s) {
+            l.app.m.saved = s
+            l.app.m.dirty = true
+            l.app.m.toast = "Your settings were damaged. These are from last time"
+        }
+    }
     l.themes()
     l.app.m.ready = true
     l.ask_apps()

@@ -160,6 +160,7 @@ pub fn best(m: bloody.model.Model) -> Vec<u64> {
 
 pub fn open(mut m: bloody.model.Model) {
     m.menus.clear()
+    m.info = .None
     m.pod = .Snaps
     m.snaps.big = false
     m.snaps.craft = .None
@@ -196,6 +197,7 @@ pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
         .Arrange => act(mut m, .Love)
         .Mark | .Menu => act(mut m, .Options)
         .Back => if m.snaps.big { m.snaps.big = false } else { m.leave() }
+        _ => {}
     }
     settle(mut m)
 }
@@ -417,7 +419,7 @@ pub fn dab(mut m: bloody.model.Model, x: u64, y: u64, tall: u64) {
 
 priv fn shelf() -> bloody.model.Model {
     let m = bloody.model.Model { granted: true, ready: true, scanned: true, now: 100000 }
-    m.platforms = [bloody.catalogue.Platform { id: "gba", name: "Game Boy Advance", color: 0, libretro: "", ignore: [], folders: [], players: [] }]
+    m.platforms = [bloody.catalogue.Platform { id: "gba", name: "Game Boy Advance", color: 0, libretro: [], ignore: [], folders: [], players: [] }]
     for n in ["Emerald", "Fusion"] { m.games.push(bloody.library.Game { key: "gba/$n.gba", path: "/r/gba/$n.gba", file: "$n.gba", title: n.clone(), platform: 0, art: "" }) }
     m.saved.sessions = [bloody.store.Session { key: "gba/Emerald.gba", since: 100, until: 200 }]
     m.refresh()

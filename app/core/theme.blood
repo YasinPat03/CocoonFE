@@ -33,7 +33,7 @@ pub struct Theme {
 }
 
 priv fn light() -> Theme {
-    Theme { name: "Light", back: 0xF0F0F5, back2: 0xCDCDD9, panel: 0xFCFCFE, inset: 0xE2E3EA, text: 0x24242A, dim: 0x6C6D79
+    Theme { name: "Light", back: 0xF0F0F5, back2: 0xCDCDD9, panel: 0xFCFCFE, inset: 0xE2E3EA, text: 0x24242A, dim: 0x55565F
         accent: 0x7CDB8A, accent2: 0x08CFB6, dark: false }
 }
 

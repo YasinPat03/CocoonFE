@@ -56,15 +56,16 @@ pub fn about(q: Quick, d: Do) -> (str, str) {
         .More => ("Android settings", "For everything that isn't here")
         .Volume => ("Volume", if x.volume == 0 { "Not a sound" } else { "Left is quieter, right is louder" })
         .Light => ("Brightness", if x.may_light { "Of the screen up here" } else { "Android wants to know if that's all right first" })
-        .Before => ("Previous song", "L1 does that too")
+        .Before => ("Previous song", "Back to the one before")
         .Play => if q.tune.playing { ("Pause", "The song waits for you") } else { ("Play", "Carries on where it stopped") }
-        .After => ("Next song", "R1 does that too")
+        .After => ("Next song", "On to whatever comes after")
         .Names => ("Show what's playing", "Allow it in Android, and songs get a name and a cover")
     }
 }
 
 pub fn open(mut m: bloody.model.Model) {
     m.menus.clear()
+    m.info = .None
     m.pod = .Quick
     m.quick.row = 0
     m.quick.col = 0
@@ -80,8 +81,9 @@ pub fn press(mut m: bloody.model.Model, b: bloody.model.Button) {
         .Left => if width(q, row) == 1 { slide(mut m, false) } else if col > 0 { m.quick.col = col - 1 }
         .Right => if width(q, row) == 1 { slide(mut m, true) } else if col + 1 < width(q, row) { m.quick.col = col + 1 }
         .Accept => act(mut m, ROWS[row][col])
-        .Prev => act(mut m, .Before)
-        .Next => act(mut m, .After)
+        .Prev => if m.saved.classic { act(mut m, .Before) }
+        // The button that opened this closes it too.
+        .Next => if m.saved.classic { act(mut m, .After) } else { m.leave() }
         .Back | .Menu => m.leave()
         _ => {}
     }

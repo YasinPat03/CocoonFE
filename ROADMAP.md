@@ -7,7 +7,7 @@ app that behaves like Cocoon, since Cocoon's app source isn't public.
 tick a step's own box once all its substeps are ticked. If something is dropped,
 strike it through and say why.
 
-Last updated: 29 December 2026, 03:15
+Last updated: 30 December 2026, 16:05
 
 ## Target device: Retroid Pocket Duo, and nothing else
 
@@ -96,8 +96,10 @@ Read from the device itself, except where noted:
   - [x] Cover Flow
   - [x] Cocoon-style widgets: clock, recent, last played, playtime, random game and picture (music player moved to step 14, Picnic to step 12)
   - [x] Native Android widgets
+  - [x] All apps: a drawer with letters, search, pinned and hidden apps, and apps on the home screen (opened on the Duo; pinning and hiding are covered by the logic tests)
+  - [x] Mark games as finished, and sort by newest or console
 
-- [ ] **11. Built for the Retroid Pocket Duo** (only 120 Hz is left, and it needs the Duo)
+- [ ] **11. Built for the Retroid Pocket Duo** (only 120 Hz is left)
   - [x] Use both screens: games on one, details and controls on the other
   - [x] Lay out the top screen for 1920x1080 and the bottom for 1280x960, at readable sizes
   - [x] Library on the bottom screen by default and the selected game on the top one, with a setting to trade places
@@ -118,7 +120,12 @@ Read from the device itself, except where noted:
   - [x] Buttons, sticks and touch on both screens (tested with a virtual pad; the real buttons in step 15)
   - [x] Handle sleep and wake (closing the real lid is in step 15)
   - [x] No drawing when nothing moves
-  - [ ] Smooth at 120 Hz while moving
+  - [ ] Smooth at 120 Hz while moving (measured on the Duo over about 2 seconds of moving: 98% of frames on time below and 97% above, with the slowest at 33 ms. A longer measurement is still to do)
+  - [x] Compare everything with Cocoon 3.13 itself: buttons, look, settings and online features
+  - [x] Cocoon's button layout: friends and quick settings on L1 and R1, page turning on L2 and R2, swapping screens on X, tile size on L3, and arranging by holding A with an undo. The earlier layout is a setting (tested in the emulator; the triggers and holding A still need a try on the Duo's own buttons)
+  - [x] Volume for sounds and music, vibration, a search through the settings, and backups that can be restored (search and backups tested in the emulator; the volumes and vibration need a try on the Duo)
+  - [x] Shared sizes, softer panels and motion timed like Cocoon's on every screen
+  - [x] Swipes through menus and lists, and touch buttons on the keyboard
   - [x] Tune the build for the Duo's processor and Android 16 (tried two other builds on the Duo; neither was measurably faster, so the standard one stays)
   - [x] Test on an emulator set up with two screens of these sizes
   - [ ] ~~Docked and external display layouts~~ (dropped: only the Duo's own screens matter)
@@ -131,10 +138,13 @@ Read from the device itself, except where noted:
 
 - [ ] **13. Online features** (likely to need your API keys or logins)
   - [x] Cover downloads from libretro (no login needed)
-  - [ ] Artwork and details from other sites
-  - [ ] HowLongToBeat times
-  - [ ] RetroAchievements and Steam achievements
-  - [ ] Discord and Steam friends
+  - [x] Look games up, one or all, with a pinboard to choose another picture and a way to fix a wrong match. Libretro and Wikipedia need no login (stories found for all three games on the Duo, and a cover swapped and put back)
+  - [x] Membership cards for the four sites that need a key, which are kept encrypted
+  - [ ] Artwork and details from SteamGridDB and IGDB (built; checked with a stand-in, needs a real key)
+  - [ ] ~~HowLongToBeat times~~ (dropped: the site forbids reading it with an app). Times from IGDB and RetroAchievements instead, with a link to HowLongToBeat (built; checked with a stand-in, needs a real key)
+  - [ ] RetroAchievements and Steam achievements (built; checked with a stand-in, needs a real key)
+  - [ ] Steam and RetroAchievements friends (built; checked with a stand-in, needs a real key)
+  - [ ] ~~Discord friends~~ (dropped: Discord only gives them to registered apps through its own closed library, and Cocoon has removed them too)
 
 - [x] **14. Themes and system controls**
   - [x] Themes from a file, with a wallpaper

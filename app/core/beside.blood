@@ -50,6 +50,8 @@ pub struct Side {
     pub mood: str = ""
     /// It was sent away.
     pub alone: bool = false
+    /// The battery in numbers.
+    pub percent: bool = false
     /// The background stands still.
     pub still: bool = false
     pub half: bool = false
@@ -70,7 +72,26 @@ pub struct Side {
     pub films: u64 = 0
     /// Music is playing, so the record turns.
     pub spins: bool = false
+    /// Goes up when something new was found, so what is known about the game is read again.
+    pub fresh: u64 = 0
+    /// The picture that was just replaced by another one of its name.
+    pub stale: str = ""
+    /// Trophies won and how many there are, their points, and how it stands with them: "open", "asking", "closed" and so on.
+    pub medal: [u64; 2] = [0, 0]
+    /// Seconds played.
+    pub secs: u64 = 0
+    pub points: [u64; 2] = [0, 0]
+    pub prized: str = ""
+    pub why: str = ""
+    pub prizes: Vec<bloody.prizes.Prize> = []
+    /// Which of them is large.
+    pub shown: u64 = 0
+    /// The club all this comes from.
+    pub club: str = ""
 }
+
+/// Trophies that fit beside a game's name.
+pub const PRIZES: u64 = 24
 
 priv fn pair(key: str, move value: cocoon.node.Node) -> cocoon.node.Pair { cocoon.node.Pair { key: key.clone(), value: move value } }
 priv fn words(key: str, value: str) -> cocoon.node.Pair { pair(key, .Text(value.clone())) }
@@ -83,6 +104,8 @@ pub fn Side.scene(s: Side) -> str {
     if s.kind == "snaps" { return if s.photo.is_empty() { "snaps/none" } else if s.open { "snaps/big" } else { "snaps" } }
     if s.kind == "shop" { return if s.photo.is_empty() { "shop/none" } else { "shop" } }
     if s.kind == "tune" { return "tune" }
+    // So do these, one card after another.
+    for k in ["card", "choice", "prize", "friend", "club", "launch"] { if s.kind == k { return k.clone() } }
     "${s.kind}/${s.console}/${s.key}/${if s.kind.starts_with("settings") { "" } else { s.title }}/${if s.peek > 0 { "close" } else { "" }}"
 }
 
@@ -100,11 +123,16 @@ pub fn Side.node(s: Side) -> cocoon.node.Node {
         pair("battery", .Int("${s.battery}")), pair("charging", .Bool(s.charging)), pair("online", .Bool(s.online)), pair("games", .Int("${s.games}")),
         pair("colours", .List(colours)), pair("dark", .Bool(t.dark)), words("wall", t.top), words("icons", t.icons), words("frames", t.frames)
         words("kind", s.kind), pair("peek", .Int("${s.peek}")), pair("week", .List([.Int("$x") for x in s.week])), pair("plays", .Int("${s.plays}"))
-        words("file", s.file), words("sticker", s.sticker), words("badge", s.badge), words("mood", s.mood), pair("alone", .Bool(s.alone)), pair("still", .Bool(s.still)), pair("half", .Bool(s.half)), pair("month", .Bool(s.month_first)),
+        words("file", s.file), words("sticker", s.sticker), words("badge", s.badge), words("mood", s.mood), pair("alone", .Bool(s.alone)), pair("percent", .Bool(s.percent)), pair("still", .Bool(s.still)), pair("half", .Bool(s.half)), pair("month", .Bool(s.month_first)),
         words("photo", s.photo), pair("film", .Bool(s.film)), words("caption", s.caption), pair("stuck", bloody.store.stuck_node(s.stuck)), pair("held", .Int("${s.held}")),
         pair("swatch", .List([.Int("$c") for c in s.swatch])), pair("part", .Int("${s.part}")), pair("own", .List([.Text(x.clone()) for x in s.own])), pair("films", .Int("${s.films}")), pair("spins", .Bool(s.spins)),
+        pair("fresh", .Int("${s.fresh}")), pair("medal", two(s.medal)), pair("secs", .Int("${s.secs}")), pair("points", two(s.points)), words("prized", s.prized), words("stale", s.stale), words("why", s.why), pair("shown", .Int("${s.shown}")), words("club", s.club),
+        pair("prizes", .List([.Map([words("name", p.name), words("about", p.about), words("badge", p.badge), pair("points", .Int("${p.points}")), pair("at", .Int("${p.at}")), pair("hard", .Bool(p.hard)), words("part", p.part)]) for p in s.prizes])),
     ])
 }
+
+priv fn two(x: [u64; 2]) -> cocoon.node.Node { .List([.Int("${x[0]}"), .Int("${x[1]}")]) }
+priv fn both(n: cocoon.node.Node, key: str) -> [u64; 2] { let x = n.names_at(key); if x.len() == 2 { [std.num.parse_u64(x[0]) ?? 0, std.num.parse_u64(x[1]) ?? 0] } else { [0, 0] } }
 
 pub fn read(n: cocoon.node.Node) -> Side {
     let s = Side {
@@ -116,10 +144,12 @@ pub fn read(n: cocoon.node.Node) -> Side {
         note: bloody.catalogue.text(n, "note"), section: bloody.catalogue.text(n, "section")
         battery: number(n, "battery"), charging: yes(n, "charging"), online: yes(n, "online"), games: number(n, "games")
         kind: bloody.catalogue.text(n, "kind"), peek: number(n, "peek"), plays: number(n, "plays"), file: bloody.catalogue.text(n, "file")
-        sticker: bloody.catalogue.text(n, "sticker"), badge: bloody.catalogue.text(n, "badge"), mood: bloody.catalogue.text(n, "mood"), alone: yes(n, "alone"), still: yes(n, "still"), half: yes(n, "half"), month_first: yes(n, "month")
+        sticker: bloody.catalogue.text(n, "sticker"), badge: bloody.catalogue.text(n, "badge"), mood: bloody.catalogue.text(n, "mood"), alone: yes(n, "alone"), percent: yes(n, "percent"), still: yes(n, "still"), half: yes(n, "half"), month_first: yes(n, "month")
         photo: bloody.catalogue.text(n, "photo"), film: yes(n, "film"), caption: bloody.catalogue.text(n, "caption"), stuck: bloody.store.read_stuck(n), held: number(n, "held")
         part: number(n, "part"), films: number(n, "films"), spins: yes(n, "spins"), own: n.names_at("own")
+        fresh: number(n, "fresh"), medal: both(n, "medal"), secs: number(n, "secs"), points: both(n, "points"), prized: bloody.catalogue.text(n, "prized"), stale: bloody.catalogue.text(n, "stale"), why: bloody.catalogue.text(n, "why"), shown: number(n, "shown"), club: bloody.catalogue.text(n, "club")
     }
+    for x in n.items_at("prizes") { s.prizes.push(bloody.prizes.Prize { name: bloody.catalogue.text(x, "name"), about: bloody.catalogue.text(x, "about"), badge: bloody.catalogue.text(x, "badge"), points: number(x, "points"), at: number(x, "at"), hard: yes(x, "hard"), part: bloody.catalogue.text(x, "part") }) }
     for x in n.items_at("swatch") { s.swatch.push((std.num.parse_u64(x.show()) ?? 0).to_u32()) }
     for x in n.items_at("week") { s.week.push(std.num.parse_u64(x.show()) ?? 0) }
     for f in n.items_at("facts") {
@@ -145,7 +175,8 @@ test "arrives as it was sent" {
     let s = Side { playing: true, key: "gba/a \"b\".gba", title: "A", art: "/x.png", path: "/r/gba/a.gba", root: "/r", console: "gba", platform: "Game Boy Advance"
         favourite: true, screen: "small", facts: [("Played", "5m")], note: "n", section: "All games", hints: [("A", "Play")], recent: [Small { key: "k", title: "t", art: "", console: "snes" }], since: 5, now: 65, tz: -3600
         battery: 80, charging: true, games: 3, kind: "week", peek: 2, week: [1, 2], sticker: "crown", mood: "hehe", still: true, half: true
-        photo: "/s/1.png", film: true, caption: "Us", stuck: [bloody.store.Stuck { name: "crown", x: 5, y: 6, size: 90, turn: -20 }], held: 1, swatch: [0x112233, 7], part: 41, own: ["/a"], films: 2, spins: true }
+        photo: "/s/1.png", film: true, caption: "Us", stuck: [bloody.store.Stuck { name: "crown", x: 5, y: 6, size: 90, turn: -20 }], held: 1, swatch: [0x112233, 7], part: 41, own: ["/a"], films: 2, spins: true
+        fresh: 3, stale: "3 /a", why: "w", medal: [1, 9], secs: 61, points: [5, 90], prized: "open", shown: 1, club: "Steam", prizes: [bloody.prizes.Prize { name: "One", about: "Win", badge: "https://x/1.png", points: 5, at: 77, hard: true, part: "win" }] }
     let out = std.bytes.Bytes.new()
     cocoon.node.push_json(mut out, s.node())
     let n: cocoon.node.Node = cocoon.node.from_json(out.view_of()) catch { _ => .Null }
